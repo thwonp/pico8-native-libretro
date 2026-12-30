@@ -137,7 +137,7 @@ suite() {
 	ok "    another one, or none: refused"        is "$(grep -c 'pico8.dat is another' "$T/err") == 2 && $(num 4 15) == $(num 2 15) + 2"
 	ok "    saved without it"                     is "$(num 6 15) == $(num 4 15) + 1 && $(num 6 22) == 0"
 	ok "    there again"                          is "$(num 7 15) == $(num 2 15) && $(num 7 22) == 0"
-	# Cartdata. The rule goes by the file's time: touch makes it a later (or, with a bad clock, an earlier) session's
+	# Cartdata. The date must not matter, unless PICO-8 itself has set it: touch makes it a later or an earlier one
 	cd="$HOME8/cdata/a.p8d.txt"
 	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 1 sh "echo 664 >'$cd'; touch -d '+1 min' '$cd'" load "$T/st" \
 		pad 0 run 1 pad 16 run 1 pad 0 sh "touch -d '+1 min' '$cd'" load "$T/st" run 1
@@ -165,16 +165,45 @@ suite() {
 		touch -d '+400 days' "$cd"
 		host 60 "$CART" load "$T/st" run 1
 		ok "    the same, whatever its time"      is "$(grep -c '^load ok load_ms' "$T/out") == 1"
-		# PICO-8 writes the last change when it ends, after the state
+		# saved, and quit at once: PICO-8 writes the last change after the state, when it ends
+		n=0
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			echo 1 >"$cd"
+			host late "$CART" run $((60 + i)) pad 16 run 1 pad 0 save "$T/st" unload
+			[ "$(cat "$cd")" -gt 50 ] && host late "$CART" load "$T/st" unload && grep -q '^load ok load_ms' "$T/out" && n=$((n + 1))
+		done
+		ok "    written when it ends: loaded"     is "$n == 10"
+		date=$(stat -c %Y "$cd")                  # that one was loaded and quit at once: written again
+		host late "$CART" load "$T/st" run 1
+		ok "      and again after quitting it"    is "$(grep -c '^load ok load_ms' "$T/out") == 1 && $date % 2 == 0 && $date < 1420900000"
+		# two states of one moment, a slot and the frontend's own
 		echo 1 >"$cd"; echo old >"$cd.kept"
-		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" sleep 7000 unload   # a slow card
-		now=$(cat "$cd")
+		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/slot" save "$T/st" unload
 		cp -p "$cd" "$T/late"
 		host late "$CART" load "$T/st" run 1
 		n=$(grep -c '^load ok load_ms' "$T/out")
-		cp -p "$T/late" "$cd"   # that one has written it again
-		host late "$CART" run 1 load "$T/st" run 1
-		ok "    written late: loaded, not kept"   is "$now > 50 && $n == 1 && $(grep -c '^load ok load_ms' "$T/out") == 1 && $(grep -c old "$cd.kept") == 1"
+		cp -p "$T/late" "$cd"
+		host late "$CART" run 1 load "$T/slot" run 1
+		ok "    a slot, then quit: both loaded"   is "$n == 1 && $(grep -c '^load ok load_ms' "$T/out") == 1 && $(grep -c old "$cd.kept") == 1"
+		# two states within a second, the game goes on between them
+		echo 1 >"$cd"
+		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 5 pad 16 run 1 pad 0 save "$T/st2" unload
+		cp -p "$cd" "$T/late"
+		host late "$CART" load "$T/st" unload
+		n=$(grep -c 'cartdata on the card is newer' "$T/err")
+		cp -p "$T/late" "$cd"
+		host late "$CART" load "$T/st2" run 1
+		ok "    progress between two states"      is "$n == 1 && $(grep -c '^load ok load_ms' "$T/out") == 1"
+		# resumed, a save a moment after that, and then all of it is killed
+		echo 1 >"$cd"
+		host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" unload
+		host 60 "$CART" load "$T/st" run 5 pad 16 run 1 pad 0 save "$T/st" run 3 pad 16 run 1 pad 0 sh 'kill -9 $CHILD'
+		now=$(cat "$cd")
+		host 60 "$CART" load "$T/st" run 1
+		ok "    a save just after the state"      is "$(grep -c 'cartdata on the card is newer' "$T/err") == 1 && $(cat "$cd") == $now"
+		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 1 unload
+		host late "$CART" load "$T/st" run 1
+		ok "    or quit a frame after it"         is "$(grep -c 'cartdata on the card is newer' "$T/err") == 1"
 	fi
 	rm -f "$cd" "$cd.kept"
 	# the core gives up while PICO-8 is stopped, and PICO-8 must not load it later

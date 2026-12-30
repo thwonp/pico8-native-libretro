@@ -396,7 +396,6 @@ static uint32_t ask(uint32_t what)
 
 	if (!c.m || c.splore || child_ended()) return P8N_NONE;
 	c.m->resume = !c.ran;
-	c.m->now = (uint32_t)time(NULL);
 	p8n_set(&c.m->ask, what);
 	while ((a = p8n_get(&c.m->ask))) {
 		if (now_us() > end) {

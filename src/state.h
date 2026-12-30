@@ -4,8 +4,8 @@
 /* The cart's cartdata file when a state was saved. */
 struct cdata {
 	char path[1024];   /* "": the cart has none */
-	int64_t time;
-	uint32_t sum, spare;
+	uint32_t sum;
+	uint32_t mark;     /* the date of a file written after the state that belongs to it all the same */
 };
 
 void state_init(struct p8n_shm *m);

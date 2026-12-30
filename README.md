@@ -48,6 +48,8 @@ refused and the running game goes on. 10 to 20 MB, or 1 to 2 MB compressed: the 
 - A state brings its cartdata along. If the card has newer cartdata, a load before the first `retro_run` (a resume) is
   refused, and the cart starts from the newer one. A later load, the player's own choice, is done, and the card's file is
   kept as `cdata/NAME.p8d.txt.kept`, once per cart until the frontend closes it.
+- PICO-8 may write a cart's last change only when it ends, after the state. If the game has not gone on since, the shim
+  gives that file a date between 1981 and 2014 that names the state, so a resume still works. Leave the date alone.
 - A state can only be loaded after a restart if the system lets the core switch off address randomization
   (`personality`); Linux and Android do, some containers do not.
 

@@ -13,6 +13,7 @@
 #include <sys/personality.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include "state.h"
 
@@ -36,7 +37,7 @@ static struct {
 	int tap;                   /* scancode to let go of */
 	int quit_sent;
 	char cdata[1024];          /* the cart's cartdata file, once it has asked for it */
-	uint32_t saved, saved_at;  /* the last state: its tick, and the time of day; 0 after a load */
+	uint32_t saved, sum, mark; /* the last state saved or loaded: today's tick then, and as in struct cdata */
 	FILE *dat;                 /* pico8.dat, while PICO-8 reads it */
 	char dat_path[1024];
 	Uint8 keys[SDL_NUM_SCANCODES];
@@ -168,9 +169,9 @@ static long read_cdata(const char *path, char *b, size_t n, int64_t *time)
  * starts from its newest cartdata. A state the player picks is loaded, and the card's file kept as FILE.kept:
  * the one from before the first such load of this session.
  *
- * PICO-8 writes up to a second late, and once more when it ends: what was written within LATE of the save is
- * the state's own. Earlier than that is not older but a clock that was set back: the file did change. */
-#define LATE 5
+ * PICO-8 writes up to a second late, and once more when it ends. If the game has not gone on since the state,
+ * that is the state's own: last_write() gives such a file the state's mark for its date. No other date says
+ * anything: a cart can save a moment after a state, and clocks are set back. */
 uint32_t cdata_before_load(const struct cdata *then)
 {
 	char b[8192], to[sizeof then->path + 8], tmp[sizeof then->path + 8];   /* the file has 64 numbers: under 1 KB */
@@ -180,7 +181,7 @@ uint32_t cdata_before_load(const struct cdata *then)
 	int fd, ok;
 
 	if (n < 0) return P8N_KEEP;
-	if (!n || sum(b, n) == then->sum || (time - then->time <= LATE && then->time - time <= LATE)) return P8N_OK;
+	if (!n || sum(b, n) == then->sum || time == then->mark) return P8N_OK;
 	if (s.m->resume) return P8N_NEWER;
 	if (s.m->kept == who) return P8N_OK;
 	snprintf(to, sizeof to, "%s.kept", then->path);
@@ -192,11 +193,20 @@ uint32_t cdata_before_load(const struct cdata *then)
 	return P8N_OK;
 }
 
+/* A date of 1981 to 2014 that only this state has. Even: vfat counts in steps of two seconds. */
+static uint32_t new_mark(void)
+{
+	struct timeval t;
+
+	gettimeofday(&t, NULL);
+	return 347155200u + sum((char *)&t, sizeof t) % (1u << 29) * 2;
+}
+
 /* The core wants a state saved or loaded. After a load everything here is as it was at the save,
  * so move it along to the core's tick of today. */
 static void state(uint32_t ask)
 {
-	struct cdata now = { .time = s.m->now };
+	struct cdata now = { 0 };
 	uint32_t since;
 
 	if (ask == P8N_SAVE) {
@@ -204,13 +214,14 @@ static void state(uint32_t ask)
 		int64_t time;
 
 		strcpy(now.path, s.cdata);
-		now.sum = sum(b, read_cdata(now.path, b, sizeof b, &time));
+		now.sum = s.sum = sum(b, read_cdata(now.path, b, sizeof b, &time));
+		if (!s.mark || s.saved != s.m->tick) s.mark = new_mark();   /* else two states of one moment: one mark */
+		now.mark = s.mark;
 		s.saved = s.m->tick;
-		s.saved_at = s.m->now;
 	}
 	if (state_do(s.m, ask, &now, &since)) {
 		s.parent = getppid();
-		s.saved_at = 0;
+		s.saved = s.m->tick;
 		s.seen += since;
 		s.shown += since;
 		s.text_tick += since;
@@ -221,16 +232,18 @@ static void state(uint32_t ask)
 	p8n_wake(&s.m->ask);
 }
 
-/* PICO-8 has written its last. If the game has not gone on since a state was saved, as when the frontend
- * saves and quits, that belongs to the state, however long the frontend took to write it to a slow card:
- * the file gets the state's time. */
+/* PICO-8 has written its last. If the game has not gone on since a state was saved or loaded, as when the
+ * frontend saves and quits, that belongs to the state: it gets the state's mark. Where a date cannot be set,
+ * or PICO-8 is killed before this, the resume is refused: that costs the place, not the save. */
 __attribute__((destructor)) static void last_write(void)
 {
-	struct timespec t[2] = { { .tv_nsec = UTIME_OMIT }, { .tv_sec = s.saved_at } };
-	struct stat64 f;
+	struct timespec t[2] = { { .tv_nsec = UTIME_OMIT }, { .tv_sec = s.mark } };
+	char b[8192];
+	int64_t time;
+	long n;
 
-	if (!s.m || !s.saved_at || !s.cdata[0] || s.m->tick - s.saved > 1) return;   /* 1: the one of quitting */
-	if (!stat64(s.cdata, &f) && f.st_mtime > t[1].tv_sec) utimensat(AT_FDCWD, s.cdata, t, 0);
+	if (!s.m || !s.mark || s.m->tick - s.saved > p8n_get(&s.m->quit)) return;   /* quitting takes a tick */
+	if ((n = read_cdata(s.cdata, b, sizeof b, &time)) > 0 && sum(b, n) != s.sum) utimensat(AT_FDCWD, s.cdata, t, 0);
 }
 
 /* PICO-8 is finished with tick t: sleep until the core gives another. */

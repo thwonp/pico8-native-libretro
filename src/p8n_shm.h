@@ -10,7 +10,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#define P8N_MAGIC 0x354e3850u   /* "P8N5"; change it with any layout change */
+#define P8N_MAGIC 0x364e3850u   /* "P8N6"; change it with any layout change, here or in the states */
 #define P8N_KEY   0x80000000u   /* in text[]: an SDL scancode, not a character */
 #define P8N_RATE  22050
 #define P8N_CHUNK 368           /* samples per call of PICO-8's audio callback: one tick, rounded up */
@@ -52,8 +52,7 @@ struct p8n_shm {
 	uint32_t answer;
 	uint32_t kept;              /* a load has put this cartdata file aside already (hash of its path) */
 	uint32_t resume;            /* the core, with a request: no retro_run yet, so a load is a resume */
-	uint32_t now;               /* the core, with a request: the time of day, s */
-	uint32_t spare;
+	uint32_t spare[2];
 	uint32_t px[2][128 * 128];  /* XRGB8888 */
 	int16_t  pcm[P8N_PCM];      /* mono; index & (P8N_PCM - 1) */
 };
