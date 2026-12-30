@@ -9,6 +9,7 @@
  *   shot FILE    the last picture, as PPM
  *   sound FILE   append sound from here on, 16-bit stereo 22050 Hz
  *   sh COMMAND   with $CHILD, the child's pid
+ *   save FILE    a state, with its size and the time it took; load FILE; rounds N: save and load N times
  *   reset, unload
  * SYSTEM_DIR and SAVE_DIR are the folders it gives the core. */
 #include <dlfcn.h>
@@ -101,7 +102,7 @@ int main(int argc, char **argv)
 	if (!so) { fprintf(stderr, "%s\n", argc > 2 ? dlerror() : "host CORE CONTENT COMMAND..."); return 2; }
 	F(retro_set_environment); F(retro_init); F(retro_set_video_refresh); F(retro_set_audio_sample_batch);
 	F(retro_set_input_poll); F(retro_set_input_state); F(retro_load_game); F(retro_run); F(retro_reset);
-	F(retro_unload_game); F(retro_deinit); F(retro_serialize_size);
+	F(retro_unload_game); F(retro_deinit); F(retro_serialize_size); F(retro_serialize); F(retro_unserialize);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (getenv("LEAK")) dup(open(getenv("LEAK"), O_RDONLY));   /* fds the child must not get */
 	retro_set_environment_(environment);
@@ -157,6 +158,39 @@ int main(int argc, char **argv)
 			snprintf(v, sizeof v, "%d", child());
 			setenv("CHILD", v, 1);
 			if (system(a) < 0) return 2;
+			i++;
+		} else if (!strcmp(cmd, "save") || !strcmp(cmd, "rounds")) {
+			int rounds = strcmp(cmd, "save") ? atoi(a) : 0;
+			double t1, t2, worst = 0;
+			size_t n;
+			char *b;
+
+			t = ms();
+			n = retro_serialize_size_();
+			t1 = ms();
+			b = malloc(n);
+			ok = n && retro_serialize_(b, n);
+			t2 = ms();
+			printf("save %s size %zu size_ms %.1f save_ms %.1f\n", ok ? "ok" : "failed", n, t1 - t, t2 - t1);
+			for (int r = 0; r < rounds && ok; r++) {
+				t = ms();
+				ok = retro_serialize_size_() == n && retro_serialize_(b, n) && retro_unserialize_(b, n);
+				if (ms() - t > worst) worst = ms() - t;
+				retro_run_();
+			}
+			if (rounds) printf("rounds %s worst %.1f ms\n", ok ? "ok" : "failed", worst);
+			else if (ok) { FILE *f = fopen(a, "wb"); if (!f || fwrite(b, 1, n, f) != n || fclose(f)) return 2; }
+			free(b);
+			i++;
+		} else if (!strcmp(cmd, "load")) {
+			static char b[64 << 20];
+			FILE *f = fopen(a, "rb");
+			size_t n = f ? fread(b, 1, sizeof b, f) : 0;
+
+			if (f) fclose(f);
+			t = ms();
+			ok = retro_unserialize_(b, n);
+			printf("load %s load_ms %.1f\n", ok ? "ok" : "failed", ms() - t);
 			i++;
 		} else if (!strcmp(cmd, "reset")) { t = ms(); retro_reset_(); printf("reset %.0f ms\n", ms() - t); }
 		else if (!strcmp(cmd, "unload")) { t = ms(); retro_unload_game_(); printf("unload %.0f ms\n", ms() - t); }

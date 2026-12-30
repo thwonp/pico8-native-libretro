@@ -9,9 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/personality.h>
 #include <sys/prctl.h>
 #include <unistd.h>
-#include "p8n_shm.h"
+#include "state.h"
 
 #define REAL(f) ((__typeof__(f) *)dlsym(RTLD_NEXT, #f))
 #define TICK_US 16667
@@ -58,7 +59,7 @@ __attribute__((constructor)) static void load(void)
 	const char *v = getenv("P8N_FD");
 	int fd = v ? atoi(v) : -1;
 
-	s.m = mmap(NULL, sizeof *s.m, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	s.m = mmap(NULL, P8N_MAP, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (s.m == MAP_FAILED || s.m->magic != P8N_MAGIC || s.m->size != sizeof *s.m) {
 		fprintf(stderr, "pico8-native shim: not started by a core of the same version\n");
 		_exit(1);
@@ -67,20 +68,24 @@ __attribute__((constructor)) static void load(void)
 	s.parent = getppid();
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	clean_env();
+	personality((unsigned long)personality(0xffffffff) & ~(unsigned long)ADDR_NO_RANDOMIZE);   /* for wget */
+	state_init(s.m);
 	p8n_set(&s.m->up, P8N_LOADED);
 }
 
 /* ---- clock and sound ---- */
 
+static int64_t due(void) { return (int64_t)p8n_get(&s.m->tick) * P8N_RATE / 60; }
+
 static void pump(void)
 {
-	int64_t due = (int64_t)p8n_get(&s.m->tick) * P8N_RATE / 60;
+	int64_t want = due();
 	int16_t buf[P8N_CHUNK];
 
 	if (!s.cb || s.locked) return;
 	/* After a long stall (a download) go on from here, don't make up for it. */
-	if (due - s.made > 4 * P8N_CHUNK) s.made = due - 4 * P8N_CHUNK;
-	while (s.made < due) {
+	if (want - s.made > 4 * P8N_CHUNK) s.made = want - 4 * P8N_CHUNK;
+	while (s.made < want) {
 		uint32_t w = s.m->pcm_w;
 
 		memset(buf, 0, sizeof buf);
@@ -93,12 +98,37 @@ static void pump(void)
 	}
 }
 
+static void show(void);
+
+/* The core wants a state saved or loaded. After a load everything here is as it was at the save,
+ * so move it along to the core's tick of today. */
+static void state(void)
+{
+	uint32_t since;
+
+	if (state_do(s.m, &since)) {
+		s.parent = getppid();
+		s.seen += since;
+		s.shown += since;
+		s.text_tick += since;
+		s.made += due() - (int64_t)(uint32_t)(s.m->tick - since) * P8N_RATE / 60;
+		show();
+	}
+	p8n_set(&s.m->ask, 0);
+	p8n_wake(&s.m->ask);
+}
+
 /* PICO-8 is finished with tick t: sleep until the core gives another. */
 static void wait_tick(uint32_t t)
 {
 	p8n_set(&s.m->done, t);
 	p8n_wake(&s.m->done);
 	while (p8n_get(&s.m->tick) == t && !p8n_get(&s.m->quit)) {
+		if (p8n_get(&s.m->ask)) {
+			state();
+			t = s.seen;
+			continue;
+		}
 		p8n_wait(&s.m->tick, t, 1000000);
 		if (getppid() != s.parent) _exit(1);
 	}
@@ -143,7 +173,7 @@ int SDL_OpenAudio(SDL_AudioSpec *want, SDL_AudioSpec *got)
 	if (got) *got = *want;
 	s.cb_user = want->userdata;
 	s.paused = 1;
-	s.made = (int64_t)p8n_get(&s.m->tick) * P8N_RATE / 60;
+	s.made = due();
 	s.cb = want->callback;
 	return 0;
 }

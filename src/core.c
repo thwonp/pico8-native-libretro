@@ -12,6 +12,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/mman.h>
+#include <sys/personality.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -23,6 +24,7 @@
 #define START_MS 10000   /* to the first picture */
 #define STOP_MS  1500    /* from SDL_QUIT to the exit; PICO-8 saves in between */
 #define RUN_US   10000   /* longest wait inside one retro_run */
+#define STATE_MS 500     /* for PICO-8 to come to a tick's end when a state is wanted */
 
 #define KEY_RETURN    40   /* SDL scancodes */
 #define KEY_BACKSPACE 42
@@ -36,9 +38,10 @@ static retro_input_poll_t poll_cb;
 static retro_input_state_t input_cb;
 
 static struct {
-	struct p8n_shm *m;         /* NULL: nothing runs */
+	struct p8n_shm *m;         /* NULL: nothing runs; mapped for P8N_MAP bytes */
 	pid_t pid;
 	uint32_t frame;            /* last one given to the frontend */
+	bool splore;               /* no states there */
 	int told;                  /* the frontend knows PICO-8 has ended */
 	char bin[PATH_MAX], shim[PATH_MAX], home[PATH_MAX], root[PATH_MAX], desktop[PATH_MAX], cart[PATH_MAX];
 	char start[PATH_MAX];      /* P8N_START, cut into words */
@@ -107,7 +110,7 @@ static void stop(void)
 		}
 		nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
 	}
-	munmap(c.m, sizeof *c.m);
+	munmap(c.m, P8N_MAP);
 	c.m = NULL;
 }
 
@@ -162,8 +165,12 @@ static void run_child(pid_t parent, int shm, int err, char **envp)
 	if (getppid() != parent) _exit(1);
 	dup2(null, 0);
 	dup2(null, 1);   /* carts' printh */
-	close_fds(shm, err);
-	fcntl(shm, F_SETFD, 0);
+	if (err == P8N_CHILD_FD) err = fcntl(err, F_DUPFD_CLOEXEC, P8N_CHILD_FD + 1);
+	if (shm != P8N_CHILD_FD) syscall(SYS_dup3, shm, P8N_CHILD_FD, 0);
+	else fcntl(shm, F_SETFD, 0);
+	close_fds(P8N_CHILD_FD, err);
+	/* The same addresses every time, or a state fits only the process it was made in. If it fails: just that. */
+	personality((unsigned long)personality(0xffffffff) | ADDR_NO_RANDOMIZE);
 	execve(c.argv[0], c.argv, envp);
 	e = errno;
 	if (write(err, &e, sizeof e) < 0) _exit(126);
@@ -182,15 +189,15 @@ static bool start(void)
 	c.frame = 0;
 	c.told = 0;
 	fd = (int)syscall(SYS_memfd_create, "pico8-native", 1u /* MFD_CLOEXEC */);
-	if (fd < 0 || ftruncate(fd, sizeof *c.m) || pipe2(p, O_CLOEXEC)) {
+	if (fd < 0 || ftruncate(fd, P8N_MAP) || pipe2(p, O_CLOEXEC)) {
 		say(RETRO_LOG_ERROR, "no shared memory: %s", strerror(errno));
 		if (fd >= 0) close(fd);
 		return false;
 	}
-	c.m = mmap(NULL, sizeof *c.m, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	c.m = mmap(NULL, P8N_MAP, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (c.m == MAP_FAILED) c.m = NULL;
 
-	snprintf(fdv, sizeof fdv, "P8N_FD=%d", fd);
+	snprintf(fdv, sizeof fdv, "P8N_FD=%d", P8N_CHILD_FD);
 	snprintf(exe, sizeof exe, "P8N_EXE=%s", (v = getenv("P8N_EXE")) && *v ? v : c.bin);
 	add[n++] = fdv;
 	add[n++] = exe;
@@ -326,7 +333,7 @@ static bool find_shim(void)
 static bool set_up(const char *content)
 {
 	const char *v, *slash;
-	bool splore = !content || is_splore(content);
+	bool splore = c.splore = !content || is_splore(content);
 	int n = 0;
 
 	if (!splore && access(content, R_OK)) {
@@ -361,6 +368,80 @@ static bool set_up(const char *content)
 	else { c.argv[n++] = "-run"; c.argv[n++] = c.cart; }
 	c.argv[n] = NULL;
 	return true;
+}
+
+/* ---- states: PICO-8's whole memory, copied by the shim (state.c) ---- */
+
+static uint8_t *state_mem(void) { return (uint8_t *)c.m + P8N_STATE; }
+
+static uint32_t ask(uint32_t what)
+{
+	int64_t end = now_us() + STATE_MS * 1000;
+	uint32_t a = what;
+
+	if (!c.m || c.splore || child_ended()) return 0;
+	p8n_set(&c.m->ask, what);
+	while ((a = p8n_get(&c.m->ask))) {
+		if (now_us() > end) {
+			uint32_t not_taken = what;
+
+			if (child_ended() || __atomic_compare_exchange_n(&c.m->ask, &not_taken, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+				return P8N_BUSY;
+			end += STATE_MS * 1000;
+		}
+		p8n_wake(&c.m->tick);
+		p8n_wait(&c.m->ask, a, 2000);
+	}
+	return c.m->answer;
+}
+
+static bool done(const char *what, uint32_t answer)
+{
+	static const char *const why[] = { "PICO-8 is not running", "", "PICO-8 is busy", "it does not fit", "the state is damaged",
+		"the state is from another PICO-8, shim, firmware or device", "PICO-8 has other files open than in the state" };
+
+	/* Give the memory back; it would do for the next one, but there may never be one. */
+	if (c.m) madvise(state_mem(), P8N_STATE_MAX, MADV_REMOVE);
+	if (answer == P8N_OK) return true;
+	say(RETRO_LOG_WARN, "could not %s the state: %s", what, why[answer]);
+	return false;
+}
+
+/* The most it can be, in whole MB so that it seldom changes. */
+RETRO_API size_t retro_serialize_size(void)
+{
+	uint32_t n = 0;
+
+	if (ask(P8N_SIZE) != P8N_OK) return 0;
+	memcpy(&n, state_mem() + 4, 4);
+	return (n + 0xfffffu) & ~(size_t)0xfffff;
+}
+
+RETRO_API bool retro_serialize(void *d, size_t n)
+{
+	uint32_t a = ask(P8N_SAVE), size = 0;
+
+	if (a == P8N_OK) {
+		memcpy(&size, state_mem() + 4, 4);
+		if (size <= n) {
+			memcpy(d, state_mem(), size);
+			memset((char *)d + size, 0, n - size);
+		} else a = P8N_FULL;
+	}
+	return done("save", a);
+}
+
+RETRO_API bool retro_unserialize(const void *d, size_t n)
+{
+	uint32_t size = 0, a = P8N_DAMAGED;
+
+	if (n >= 8) memcpy(&size, (const char *)d + 4, 4);
+	if (c.m && size >= 8 && size <= n && size <= P8N_STATE_MAX) {
+		memcpy(state_mem(), d, size);
+		a = ask(P8N_LOAD);
+	}
+	if (a == P8N_OK) c.m->pcm_r = p8n_get(&c.m->pcm_w);
+	return done("load", a);
 }
 
 /* ---- libretro ---- */
@@ -483,9 +564,6 @@ RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { aud
 RETRO_API void retro_set_input_poll(retro_input_poll_t cb) { poll_cb = cb; }
 RETRO_API void retro_set_input_state(retro_input_state_t cb) { input_cb = cb; }
 RETRO_API void retro_set_controller_port_device(unsigned port, unsigned device) { (void)port; (void)device; }
-RETRO_API size_t retro_serialize_size(void) { return 0; }
-RETRO_API bool retro_serialize(void *d, size_t n) { (void)d; (void)n; return false; }
-RETRO_API bool retro_unserialize(const void *d, size_t n) { (void)d; (void)n; return false; }
 RETRO_API void retro_cheat_reset(void) {}
 RETRO_API void retro_cheat_set(unsigned i, bool on, const char *code) { (void)i; (void)on; (void)code; }
 RETRO_API bool retro_load_game_special(unsigned t, const struct retro_game_info *g, size_t n) { (void)t; (void)g; (void)n; return false; }

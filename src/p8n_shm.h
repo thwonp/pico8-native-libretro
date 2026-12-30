@@ -10,13 +10,23 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#define P8N_MAGIC 0x314e3850u   /* "P8N1"; change it with any layout change */
+#define P8N_MAGIC 0x324e3850u   /* "P8N2"; change it with any layout change */
 #define P8N_KEY   0x80000000u   /* in text[]: an SDL scancode, not a character */
 #define P8N_RATE  22050
 #define P8N_CHUNK 368           /* samples per call of PICO-8's audio callback: one tick, rounded up */
 #define P8N_PCM   8192
 #define P8N_TEXT  64
+#define P8N_CHILD_FD 200        /* the shared memory in PICO-8: always the same number, for the states */
 
+/* The mapping: struct p8n_shm, the shim's work space for states, a state. The last two have no memory
+ * behind them until a state is asked for. */
+#define P8N_WORK      (256u << 10)
+#define P8N_STATE     (1u << 20)
+#define P8N_MAP       (64u << 20)
+#define P8N_STATE_MAX (P8N_MAP - P8N_STATE)
+
+enum { P8N_SAVE = 1, P8N_LOAD, P8N_SIZE, P8N_TAKEN };                     /* ask */
+enum { P8N_OK = 1, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES };   /* answer */
 enum { P8N_LOADED = 1, P8N_PICTURE, P8N_NO_VIDEO };
 
 struct p8n_shm {
@@ -37,12 +47,15 @@ struct p8n_shm {
 	uint32_t frame;             /* pictures shown; the newest is px[frame & 1] */
 	uint32_t text_r;
 	uint32_t pcm_w;             /* samples made */
+	uint32_t ask;               /* the core: a state, please; the shim: P8N_TAKEN, then 0 with the answer */
+	uint32_t answer;
+	uint32_t spare[2];
 	uint32_t px[2][128 * 128];  /* XRGB8888 */
 	int16_t  pcm[P8N_PCM];      /* mono; index & (P8N_PCM - 1) */
 };
 _Static_assert(offsetof(struct p8n_shm, up) == 300, "layout");
-_Static_assert(offsetof(struct p8n_shm, px) == 320, "layout");
-_Static_assert(sizeof(struct p8n_shm) == 147776, "layout");
+_Static_assert(offsetof(struct p8n_shm, px) == 336, "layout");
+_Static_assert(sizeof(struct p8n_shm) == 147792, "layout");
 
 #define p8n_get(p)    __atomic_load_n(p, __ATOMIC_ACQUIRE)
 #define p8n_set(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)

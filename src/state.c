@@ -1,0 +1,326 @@
+/* SPDX-License-Identifier: MIT
+ * Save states of the whole process. PICO-8 has one thread, and while it waits for a tick that thread is in the
+ * shim. So a state is all private memory that can differ, and the CPU registers. The work is done on a stack
+ * in the shared memory, which is not part of a state.
+ *
+ * A state from another process fits only if that one had the same program and libraries at the same
+ * addresses: the core turns address randomization off, and anything that differs is found and refused
+ * before the running game is touched. Heap and mappings are brought to the state's shape. */
+#include <fcntl.h>
+#include <link.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <ucontext.h>
+#include "state.h"
+
+#define PAGE    4096u         /* unit of copying; the system's pages may be larger */
+#define REGIONS 256
+#define PAGES   (32768u * 8)  /* 1 GB of address space */
+
+enum { DATA, RELRO, HEAP, STACK };
+
+struct region { uint64_t start, end, kind; };
+
+struct state {
+	uint32_t magic, size;     /* size: of all of it, set last */
+	uint64_t ident, files;    /* what has to be the same */
+	uint64_t brk;
+	uint32_t tick, n;
+	_Alignas(16) uint8_t cpu[8192];
+	struct region r[REGIONS];
+	uint8_t stored[PAGES / 8];   /* a bit for each page of the regions, in order; the others are zero */
+	uint8_t page[];
+};
+_Static_assert(sizeof(ucontext_t) <= 8192, "cpu");
+
+/* In the shared memory too: it must survive a load. */
+struct work {
+	ucontext_t here, there;
+	uint32_t ask, answer;
+	uint32_t n;
+	struct region r[REGIONS];     /* this process now */
+	uint64_t ident, files, code;  /* code: hash of all program code, once per process */
+	uint32_t n_relro;
+	struct region relro[64];
+	char text[128 << 10];
+	_Alignas(16) char stack[64 << 10];
+};
+_Static_assert(sizeof(struct work) <= P8N_STATE - P8N_WORK, "work");
+
+static struct work *w;
+static struct state *st;
+static nlink_t threads;
+
+static uint64_t hash(uint64_t h, const void *p, size_t n)
+{
+	const uint8_t *b = p;
+	uint64_t v;
+
+	for (; n >= 8; n -= 8, b += 8) {
+		memcpy(&v, b, 8);
+		h = (h ^ v) * 0x9e3779b97f4a7c15u;
+		h ^= h >> 32;
+	}
+	for (; n; n--) h = (h ^ *b++) * 0x100000001b3u;
+	return h;
+}
+
+static nlink_t count_threads(void)
+{
+	struct stat s;
+
+	return stat("/proc/self/task", &s) ? 0 : s.st_nlink;
+}
+
+static uint64_t hex(char **p)
+{
+	uint64_t v = 0;
+
+	for (;; ++*p) {
+		int c = **p;
+
+		if (c >= '0' && c <= '9') v = v * 16 + (uint64_t)(c - '0');
+		else if (c >= 'a' && c <= 'f') v = v * 16 + (uint64_t)(c - 'a' + 10);
+		else return v;
+	}
+}
+
+static int add_relro(struct dl_phdr_info *i, size_t n, void *u)
+{
+	(void)n; (void)u;
+	for (int k = 0; k < i->dlpi_phnum; k++)
+		if (i->dlpi_phdr[k].p_type == PT_GNU_RELRO && w->n_relro < 64) {
+			uint64_t a = i->dlpi_addr + i->dlpi_phdr[k].p_vaddr;
+
+			w->relro[w->n_relro++] = (struct region){ a & ~(uint64_t)(PAGE - 1), a + i->dlpi_phdr[k].p_memsz, 0 };
+		}
+	return 0;
+}
+
+static int in_relro(uint64_t a)
+{
+	for (uint32_t i = 0; i < w->n_relro; i++)
+		if (a >= w->relro[i].start && a < w->relro[i].end) return 1;
+	return 0;
+}
+
+/* The memory of this process into w->r, and into w->ident what a state cannot bring along. */
+static int look(void)
+{
+	int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+	size_t n = 0;
+	ssize_t k;
+	uint64_t code = 0, h, v[3] = { (uintptr_t)w, (uintptr_t)__builtin_thread_pointer(), getauxval(AT_HWCAP) };
+
+	if (fd < 0) return 0;
+	while (n < sizeof w->text - 1 && (k = read(fd, w->text + n, sizeof w->text - 1 - n)) > 0) n += (size_t)k;
+	close(fd);
+	w->text[n] = 0;
+	if (n == sizeof w->text - 1) return 0;
+	w->n = w->n_relro = 0;
+	dl_iterate_phdr(add_relro, NULL);
+	h = hash(0, v, sizeof v);
+	for (char *p = w->text, *eol; *p; p = eol + 1) {
+		uint64_t m[3], inode;
+		char *perm, *name;
+		int kind = -1;
+
+		if (!(eol = strchr(p, '\n'))) return 0;
+		*eol = 0;
+		m[0] = hex(&p); p++;
+		m[1] = hex(&p); p++;
+		perm = p; p += 5;
+		m[2] = hex(&p); p++;
+		hex(&p); p++; hex(&p); p++;           /* device */
+		inode = strtoull(p, &name, 10);
+		while (*name == ' ') name++;
+		if (perm[3] == 's') continue;         /* the memory shared with the core */
+		if (!strncmp(name, "[stack", 6)) kind = STACK;
+		else if (perm[1] == 'w') kind = !strcmp(name, "[heap]") ? HEAP : DATA;
+		else if (inode && perm[0] == 'r' && perm[2] != 'x' && in_relro(m[0])) kind = RELRO;
+		if (perm[2] == 'x' && kind >= 0 && kind != STACK) return 0;   /* code made at run time: not PICO-8 */
+		if (kind >= 0) {
+			if (w->n == REGIONS) return 0;
+			w->r[w->n++] = (struct region){ m[0], m[1], (uint64_t)kind };
+		}
+		if (kind == STACK) h = hash(h, &m[1], 8);
+		else if (inode || (*name == '[' && kind < 0)) {
+			h = hash(hash(h, m, sizeof m), perm, 4);
+			if (perm[0] == 'r' && perm[2] == 'x' && !w->code && strcmp(name, "[vsyscall]"))
+				code = hash(code, (void *)(uintptr_t)m[0], m[1] - m[0]);
+		}
+	}
+	if (!w->code) w->code = code | 1;
+	w->ident = hash(h, &w->code, 8);
+
+	/* Open files: PICO-8 keeps its log open. The same ones have to be open under the same numbers. */
+	w->files = 0;
+	for (int i = 3; i < 64; i++) {
+		char link[32] = "/proc/self/fd/";
+
+		link[14] = (char)('0' + i / 10); link[15] = (char)('0' + i % 10); link[16] = 0;
+		if (i < 10) { link[14] = link[15]; link[15] = 0; }
+		if ((k = syscall(SYS_readlinkat, AT_FDCWD, link, w->text, 4096)) > 0)
+			w->files = hash(hash(w->files, &i, sizeof i), w->text, (size_t)k);
+	}
+	return 1;
+}
+
+static int zero(const void *p)
+{
+	const uint64_t *a = p, *e = a + PAGE / 8;
+
+	for (; a < e; a += 4)
+		if (a[0] | a[1] | a[2] | a[3]) return 0;
+	return 1;
+}
+
+static uint32_t all_pages(const struct region *r, uint32_t n)
+{
+	uint64_t k = 0;
+
+	while (n--) k += (r[n].end - r[n].start) / PAGE;
+	return k > PAGES ? PAGES + 1 : (uint32_t)k;
+}
+
+static uint32_t save(void)
+{
+	uint32_t i = 0;
+	uint8_t *out = st->page, *top = (uint8_t *)st + P8N_STATE_MAX;
+
+	if (all_pages(w->r, w->n) > PAGES) return P8N_FULL;
+	st->magic = P8N_MAGIC;
+	st->ident = w->ident;
+	st->files = w->files;
+	st->brk = (uint64_t)syscall(SYS_brk, 0);
+	st->n = w->n;
+	memcpy(st->cpu, &w->here, sizeof w->here);
+	memcpy(st->r, w->r, sizeof w->r);
+	memset(st->stored, 0, sizeof st->stored);
+	for (uint32_t k = 0; k < w->n; k++)
+		for (uint8_t *p = (uint8_t *)(uintptr_t)w->r[k].start; p < (uint8_t *)(uintptr_t)w->r[k].end; p += PAGE, i++) {
+			if (zero(p)) continue;
+			if (top - out < (long)PAGE) return P8N_FULL;
+			memcpy(out, p, PAGE);
+			out += PAGE;
+			st->stored[i / 8] |= (uint8_t)(1u << i % 8);
+		}
+	st->size = (uint32_t)(out - (uint8_t *)st);
+	return P8N_OK;
+}
+
+static uint32_t fits(void)
+{
+	uint32_t pages = 0, all;
+
+	if (st->magic != P8N_MAGIC || st->n > REGIONS) return P8N_DAMAGED;
+	if ((all = all_pages(st->r, st->n)) > PAGES) return P8N_DAMAGED;
+	for (uint32_t i = 0; i < all; i++) pages += st->stored[i / 8] >> i % 8 & 1;
+	if (st->size != sizeof *st + (uint64_t)pages * PAGE || st->size > P8N_STATE_MAX) return P8N_DAMAGED;
+	if (st->ident != w->ident) return P8N_OTHER;
+	return st->files == w->files ? P8N_OK : P8N_FILES;
+}
+
+/* Calls act for each piece of a that is not in b. Both are sorted. */
+static void minus(const struct region *a, uint32_t na, const struct region *b, uint32_t nb,
+                  void (*act)(const struct region *whole, uint64_t start, uint64_t end))
+{
+	for (const struct region *x = a; x < a + na; x++) {
+		uint64_t at = x->start;
+
+		for (const struct region *y = b; y < b + nb && y->start < x->end; y++) {
+			if (y->end <= at) continue;
+			if (y->start > at) act(x, at, y->start);
+			at = y->end;
+		}
+		if (at < x->end) act(x, at, x->end);
+	}
+}
+
+static void add(const struct region *r, uint64_t start, uint64_t end)
+{
+	void *p = (void *)(uintptr_t)start;
+
+	if (r->kind == STACK) *(volatile char *)p = 0;   /* it grows */
+	else if (mmap(p, end - start, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != p) _exit(1);
+}
+
+static void drop(const struct region *r, uint64_t start, uint64_t end)
+{
+	if (r->kind != STACK) munmap((void *)(uintptr_t)start, end - start);
+}
+
+/* From here on there is no way back, and nothing may use this process's own data. */
+static void load(void)
+{
+	const uint8_t *in = st->page;
+	uint32_t i = 0;
+
+	if ((uint64_t)syscall(SYS_brk, 0) != st->brk) {
+		if ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look()) _exit(1);
+	}
+	minus(st->r, st->n, w->r, w->n, add);
+	minus(w->r, w->n, st->r, st->n, drop);
+	for (uint32_t k = 0; k < st->n; k++)
+		for (uint8_t *p = (uint8_t *)(uintptr_t)st->r[k].start; p < (uint8_t *)(uintptr_t)st->r[k].end; p += PAGE, i++) {
+			int has = st->stored[i / 8] >> i % 8 & 1;
+
+			if (st->r[k].kind == RELRO) {
+				/* The same but for the stack and pointer guards, which are new in every process. */
+				uintptr_t big = getauxval(AT_PAGESZ), a = (uintptr_t)p & ~(big - 1);
+
+				if (has && memcmp(p, in, PAGE)) {
+					if (mprotect((void *)a, big, PROT_READ | PROT_WRITE)) _exit(1);
+					memcpy(p, in, PAGE);
+					mprotect((void *)a, big, PROT_READ);
+				}
+			} else if (has) memcpy(p, in, PAGE);
+			else if (!zero(p)) memset(p, 0, PAGE);
+			if (has) in += PAGE;
+		}
+}
+
+static void work(void)
+{
+	ucontext_t *back = &w->here;
+
+	w->answer = P8N_BUSY;
+	if (count_threads() == threads && look()) {
+		if (w->ask == P8N_SAVE) w->answer = save();
+		else if (w->ask == P8N_SIZE) {
+			w->answer = P8N_OK;
+			st->size = (uint32_t)sizeof *st + all_pages(w->r, w->n) * PAGE;
+		} else if ((w->answer = fits()) == P8N_OK) {
+			load();
+			back = (ucontext_t *)st->cpu;
+		}
+	}
+	setcontext(back);
+}
+
+void state_init(struct p8n_shm *m)
+{
+	w = (struct work *)((char *)m + P8N_WORK);
+	st = (struct state *)((char *)m + P8N_STATE);
+	threads = count_threads();
+}
+
+/* After a load this returns where the state was saved, with that time's memory: only what is shared is new. */
+int state_do(struct p8n_shm *m, uint32_t *since)
+{
+	w->ask = m->ask;
+	p8n_set(&m->ask, P8N_TAKEN);
+	if (w->ask == P8N_SAVE) st->tick = m->tick;
+	getcontext(&w->there);
+	w->there.uc_stack.ss_sp = w->stack;
+	w->there.uc_stack.ss_size = sizeof w->stack;
+	w->there.uc_link = NULL;
+	makecontext(&w->there, work, 0);
+	swapcontext(&w->here, &w->there);
+	m->answer = w->answer;
+	*since = m->tick - st->tick;
+	return w->ask == P8N_LOAD && w->answer == P8N_OK;
+}

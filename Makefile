@@ -11,6 +11,9 @@ CFLAGS ?= -O2
 ALL := -D_GNU_SOURCE=1 -std=gnu11 -Wall -Wextra -fPIC $(CFLAGS)
 SO := $(LDFLAGS) -shared -Wl,--no-undefined
 H := src/p8n_shm.h
+SHIM := src/shim.c src/state.c
+# While a state is loaded there is no moment for the loader to look up a function, or for a changing stack guard.
+SHIM_FLAGS := -fno-stack-protector -D_FILE_OFFSET_BITS=64
 
 .PHONY: all core shim64 shim32 check clean
 all: core shim64
@@ -20,10 +23,10 @@ shim32: $(B)/pico8_native_shim32.so
 
 $(B)/pico8_native_libretro.so: src/core.c src/libretro.h $(H) | $(B)
 	$(CC) $(ALL) -fvisibility=hidden -o $@ $< $(SO) -ldl
-$(B)/pico8_native_shim64.so: src/shim.c $(H) | $(B)
-	$(CC) $(ALL) $(SDL_CFLAGS) -o $@ $< $(SO) -ldl
-$(B)/pico8_native_shim32.so: src/shim.c $(H) | $(B)
-	$(CC32) $(ALL) $(SDL_CFLAGS) -o $@ $< $(SO) -ldl
+$(B)/pico8_native_shim64.so: $(SHIM) src/state.h $(H) | $(B)
+	$(CC) $(ALL) $(SHIM_FLAGS) $(SDL_CFLAGS) -o $@ $(SHIM) $(SO) -Wl,-z,now -ldl
+$(B)/pico8_native_shim32.so: $(SHIM) src/state.h $(H) | $(B)
+	$(CC32) $(ALL) $(SHIM_FLAGS) $(SDL_CFLAGS) -o $@ $(SHIM) $(SO) -Wl,-z,now -ldl
 
 $(B)/host: test/host.c src/libretro.h | $(B)
 	$(CC) $(ALL) -o $@ $< $(LDFLAGS) -ldl
