@@ -1,19 +1,46 @@
 /* SPDX-License-Identifier: MIT
  * Stands in for PICO-8: the same SDL calls in the same order, and a picture that says what it knows.
+ * X takes more memory, O writes cartdata.
  * FAKE: 60, 30, menu (redraws without limit), hang, stubborn (ignores SDL_QUIT), exit, sh. */
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static Uint32 calls, level;
+static struct block { struct block *next; Uint32 n, v[]; } *blocks;
 
 static void sound(void *u, Uint8 *b, int len)
 {
 	(void)u;
 	calls++;
 	for (int i = 0; i < len / 2; i++) ((Sint16 *)b)[i] = (Sint16)(++level & 0x7fff);
+}
+
+/* X: as a cart that takes more memory, in large and small pieces. */
+static void grow(Uint32 seed)
+{
+	for (int i = 0; i < 300; i++) {
+		Uint32 n = i % 100 ? 50 : 500000;
+		struct block *b = malloc(sizeof *b + n * 4);
+
+		if (!b) exit(1);
+		for (Uint32 k = 0; k < n; k++) b->v[k] = seed + k;
+		b->n = n;
+		b->next = blocks;
+		blocks = b;
+	}
+}
+
+static Uint32 check(void)
+{
+	Uint32 good = 0;
+
+	for (struct block *b = blocks; b; b = b->next, good++)
+		for (Uint32 k = 1; k < b->n; k++) if (b->v[k] != b->v[0] + k) return 0xffffff;
+	return good;
 }
 
 int main(int argc, char **argv)
@@ -32,6 +59,10 @@ int main(int argc, char **argv)
 		for (int i = 0; i < argc; i++) fprintf(f, "%s\n", argv[i]);
 		fclose(f);
 	}
+	snprintf(path, sizeof path, "%s/cdata", home);
+	mkdir(path, 0755);
+	snprintf(path, sizeof path, "%s/log", home);
+	if (!fopen(path, "w")) return 1;   /* stays open, as PICO-8's */
 	if (!strcmp(how, "exit")) return 0;
 	if (SDL_Init(0xf231)) return 1;
 	win = SDL_CreateWindow("fake", 0, 0, 512, 512, SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -50,6 +81,11 @@ int main(int argc, char **argv)
 		loops++;
 		while (SDL_PollEvent(&e)) {
 			if (e.type == SDL_TEXTINPUT) text = (Uint8)e.text.text[0];
+			if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_X) grow(frames);
+			if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_Z) {   /* cartdata */
+				snprintf(path, sizeof path, "%s/cdata/a.p8d.txt", home);
+				if ((f = fopen(path, "w"))) { fprintf(f, "%u\n", frames); fclose(f); }
+			}
 			if (e.type == SDL_KEYDOWN) downs = downs * 256 + e.key.keysym.scancode;
 			if (e.type == SDL_QUIT && strcmp(how, "stubborn")) {
 				snprintf(path, sizeof path, "%s/saved", home);
@@ -77,6 +113,7 @@ int main(int argc, char **argv)
 		px[4] = text;
 		px[5] = (Uint32)x << 16 | (Uint32)y << 8 | b;
 		px[6] = downs & 0xffffff;
+		px[7] = blocks ? check() : 0;
 		SDL_UpdateTexture(tex, NULL, px, 128 * 4);
 		SDL_RenderCopy(ren, tex, NULL, NULL);
 		SDL_RenderPresent(ren);

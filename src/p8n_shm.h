@@ -26,7 +26,7 @@
 #define P8N_STATE_MAX (P8N_MAP - P8N_STATE)
 
 enum { P8N_SAVE = 1, P8N_LOAD, P8N_SIZE, P8N_TAKEN };                     /* ask */
-enum { P8N_OK = 1, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES };   /* answer */
+enum { P8N_NONE, P8N_OK, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES };   /* answer */
 enum { P8N_LOADED = 1, P8N_PICTURE, P8N_NO_VIDEO };
 
 struct p8n_shm {
@@ -49,7 +49,8 @@ struct p8n_shm {
 	uint32_t pcm_w;             /* samples made */
 	uint32_t ask;               /* the core: a state, please; the shim: P8N_TAKEN, then 0 with the answer */
 	uint32_t answer;
-	uint32_t spare[2];
+	uint32_t kept;              /* a load has put this cartdata file aside already (hash of its path) */
+	uint32_t spare;
 	uint32_t px[2][128 * 128];  /* XRGB8888 */
 	int16_t  pcm[P8N_PCM];      /* mono; index & (P8N_PCM - 1) */
 };

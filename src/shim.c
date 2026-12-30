@@ -33,6 +33,8 @@ static struct {
 	uint32_t text_tick;        /* one text entry a tick */
 	int tap;                   /* scancode to let go of */
 	int quit_sent;
+	char cdata[1024];          /* the cart's cartdata file, once it has asked for it */
+	uint32_t cdata_sum;        /* of its contents when the state was saved */
 	Uint8 keys[SDL_NUM_SCANCODES];
 } s;
 
@@ -100,18 +102,70 @@ static void pump(void)
 
 static void show(void);
 
+/* ---- states (state.c) ---- */
+
+/* PICO-8 reads a cart's cartdata when the cart asks for it, and writes it all after each change. */
+static FILE *note(const char *path, FILE *f)
+{
+	if (strstr(path, "/cdata/") && strlen(path) < sizeof s.cdata) strcpy(s.cdata, path);
+	return f;
+}
+
+FILE *fopen(const char *path, const char *how)   { return note(path, REAL(fopen)(path, how)); }
+FILE *fopen64(const char *path, const char *how) { return note(path, REAL(fopen64)(path, how)); }
+
+static uint32_t sum(const char *b, long n)
+{
+	uint32_t h = 2166136261u;
+
+	while (n-- > 0) h = (h ^ (uint8_t)*b++) * 16777619u;
+	return h;
+}
+
+static long read_cdata(char *b, size_t n)
+{
+	int fd = s.cdata[0] ? open(s.cdata, O_RDONLY | O_CLOEXEC) : -1;
+	long k = fd < 0 ? 0 : read(fd, b, n);
+
+	if (fd >= 0) close(fd);
+	return k;
+}
+
+/* A state brings its own cartdata, as it does everywhere, and the cart's next change writes that to the
+ * card. If the card's is another one by now it is kept as FILE.kept: the one from before the first such
+ * load of this session. */
+static void keep_cdata(void)
+{
+	char b[8192], to[sizeof s.cdata + 8];   /* the file has 64 numbers: under 1 KB */
+	long n = read_cdata(b, sizeof b);
+	uint32_t who = sum(s.cdata, (long)strlen(s.cdata)) | 1;
+	int fd;
+
+	if (n <= 0 || sum(b, n) == s.cdata_sum || s.m->kept == who) return;
+	snprintf(to, sizeof to, "%s.kept", s.cdata);
+	if ((fd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) < 0) return;
+	if (write(fd, b, (size_t)n) == n) s.m->kept = who;
+	close(fd);
+}
+
 /* The core wants a state saved or loaded. After a load everything here is as it was at the save,
  * so move it along to the core's tick of today. */
 static void state(void)
 {
 	uint32_t since;
 
+	if (s.m->ask == P8N_SAVE) {
+		char b[8192];
+
+		s.cdata_sum = sum(b, read_cdata(b, sizeof b));
+	}
 	if (state_do(s.m, &since)) {
 		s.parent = getppid();
 		s.seen += since;
 		s.shown += since;
 		s.text_tick += since;
 		s.made += due() - (int64_t)(uint32_t)(s.m->tick - since) * P8N_RATE / 60;
+		keep_cdata();
 		show();
 	}
 	p8n_set(&s.m->ask, 0);

@@ -22,10 +22,12 @@ host() {   # FAKE CONTENT COMMAND...; what it prints lands in $T/out
 	FAKE=$how timeout 60 "$B/host" "$B/pico8_native_libretro.so" "$@" >"$T/out" 2>"$T/err"
 }
 # num LINE FIELD: from the LINE-th "runs" line; frames 4, samples 6, worst 8, fake frames 15, loops 16,
-# sound calls 17, keys 18, text 19, mouse 20, key downs 21
+# sound calls 17, keys 18, text 19, mouse 20, key downs 21, pieces of memory 22
 num() { awk -v l="$1" -v f="$2" '/^runs/ && ++n == l { print $f }' "$T/out"; }
 is() { awk "BEGIN { exit !($1) }"; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
+
+setarch -R true 2>/dev/null && fixed=1 || fixed=0   # containers may forbid it: podman run --security-opt seccomp=unconfined
 
 suite() {
 	echo "$1"
@@ -89,6 +91,42 @@ suite() {
 	ok "a name like Splore.p8, no file"           [ "$(tail -1 "$HOME8/args")" = -splore ]
 	host 60 "$CART" run 30 reset run 30
 	ok "reset starts it again"                    is "$(num 2 15) < 60 && $(num 2 4) >= 28"
+
+	# States. frames: run 1 after a load is the picture after the one that was saved
+	mem='grep VmData /proc/$CHILD/status; grep -c . /proc/$CHILD/maps'
+	host 60 "$CART" run 60 save "$T/st" run 100 load "$T/st" run 1 run 600 sh "$mem" rounds 200 sh "$mem" run 600
+	ok "state: goes on where it was saved"        is "$(num 1 15) + 1 == $(num 3 15)"
+	ok "  60 fps and sound after it"              is "$(num 4 4) == 600 && ($(num 4 6) - 220500)^2 <= 736^2"
+	ok "  200 rounds, nothing grows"              is "$(grep -c '^rounds ok' "$T/out") == 1 && $(grep -c "$(grep -m1 VmData "$T/out")" "$T/out") == 2"
+	ok "  60 fps after them"                      is "$(num 5 4) == 600"
+	host 60 "$CART" run 60 save "$T/st" pad 32 run 1 pad 0 run 1 save "$T/big" load "$T/st" run 1 pad 32 run 1 pad 0 run 1 pad 32 run 1 pad 0 run 1 \
+		load "$T/big" run 60 load "$T/st" run 60
+	ok "  memory grown before and after it"       is "$(num 3 22) == 300 && $(num 4 22) == 0 && $(num 8 22) == 600 && $(num 9 22) == 300 && $(num 10 22) == 0"
+	ok "    and still 60 fps"                     is "$(num 9 4) == 60 && $(num 10 4) == 60 && $(num 10 15) == $(num 1 15) + 60"
+	if [ $fixed = 1 ]; then
+		host 60 "$CART" run 7 load "$T/big" run 1 run 600 load "$T/st" run 1
+		ok "  in a new process"               is "$(num 2 15) > 60 && $(num 2 22) == 300 && $(num 3 4) == 600 && $(num 4 22) == 0"
+		host 60 "$CART" load "$T/st" run 1
+		ok "  before the first run"           is "$(num 1 15) == 62 || $(num 1 15) == 61"
+		LONG=$(head -c 20000 /dev/zero | tr '\0' x) host 60 "$CART" run 7 load "$T/big" run 1 run 60
+		ok "  with a larger environment"      is "$(num 2 22) == 300 && $(num 3 4) == 60"
+	else
+		host 60 "$CART" run 7 load "$T/big" run 1
+		ok "  new process refused (random addresses here)"  is "$(num 2 15) == $(num 1 15) + 1 && $(grep -c 'from another' "$T/err") == 1"
+	fi
+	# one byte of what has to be the same; and a piece missing
+	{ head -c 9 "$T/st"; printf '\252'; tail -c +11 "$T/st"; } >"$T/other"
+	head -c 100000 "$T/st" >"$T/short"
+	host 60 "$CART" run 60 load "$T/other" run 1 load "$T/short" run 1 load "$CART" run 1
+	ok "  another's state is refused"             is "$(grep -c '^load failed' "$T/out") == 3 && $(grep -c 'from another' "$T/err") == 1"
+	ok "    and the game goes on"                 is "$(num 4 15) == $(num 1 15) + 3"
+	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 60 pad 16 run 1 sh "cp '$HOME8/cdata/a.p8d.txt' '$T/new'" load "$T/st" \
+		pad 0 run 1 pad 16 run 1 pad 0 load "$T/st" run 1
+	ok "  newer cartdata is kept, once"           cmp -s "$T/new" "$HOME8/cdata/a.p8d.txt.kept"
+	host hang "$CART" run 200 save "$T/none" run 1
+	ok "  hung child: refused"                    is "$(grep -c '^save failed' "$T/out") == 1 && $(num 2 1 | grep -c runs) == 1"
+	host 60 "" run 10 save "$T/none"
+	ok "  none for Splore"                        is "$(grep -c 'states 0$' "$T/out") == 1 && $(grep -c '^save failed' "$T/out") == 1"
 
 	# P8N_START: the words load the shim, the core neither looks for one nor sets LD_PRELOAD
 	cat >"$T/start" <<-S

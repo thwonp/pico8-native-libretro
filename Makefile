@@ -13,7 +13,7 @@ SO := $(LDFLAGS) -shared -Wl,--no-undefined
 H := src/p8n_shm.h
 SHIM := src/shim.c src/state.c
 # While a state is loaded there is no moment for the loader to look up a function, or for a changing stack guard.
-SHIM_FLAGS := -fno-stack-protector -D_FILE_OFFSET_BITS=64
+SHIM_FLAGS := -fno-stack-protector
 
 .PHONY: all core shim64 shim32 check clean
 all: core shim64

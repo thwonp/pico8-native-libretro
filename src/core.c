@@ -374,20 +374,28 @@ static bool set_up(const char *content)
 
 static uint8_t *state_mem(void) { return (uint8_t *)c.m + P8N_STATE; }
 
+/* A state starts with a magic number and its size. */
+static uint32_t state_size(const void *state)
+{
+	uint32_t v[2];
+
+	memcpy(v, state, sizeof v);
+	return v[1];
+}
+
+/* Has the shim do it; PICO-8 stands still between two ticks meanwhile. */
 static uint32_t ask(uint32_t what)
 {
 	int64_t end = now_us() + STATE_MS * 1000;
-	uint32_t a = what;
+	uint32_t a, mine;
 
-	if (!c.m || c.splore || child_ended()) return 0;
+	if (!c.m || c.splore || child_ended()) return P8N_NONE;
 	p8n_set(&c.m->ask, what);
 	while ((a = p8n_get(&c.m->ask))) {
 		if (now_us() > end) {
-			uint32_t not_taken = what;
-
-			if (child_ended() || __atomic_compare_exchange_n(&c.m->ask, &not_taken, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-				return P8N_BUSY;
-			end += STATE_MS * 1000;
+			if (child_ended()) return P8N_NONE;
+			mine = what;   /* take it back, if the shim has not begun */
+			if (__atomic_compare_exchange_n(&c.m->ask, &mine, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return P8N_BUSY;
 		}
 		p8n_wake(&c.m->tick);
 		p8n_wait(&c.m->ask, a, 2000);
@@ -397,7 +405,7 @@ static uint32_t ask(uint32_t what)
 
 static bool done(const char *what, uint32_t answer)
 {
-	static const char *const why[] = { "PICO-8 is not running", "", "PICO-8 is busy", "it does not fit", "the state is damaged",
+	static const char *const why[] = { "no PICO-8 running, or Splore", "", "PICO-8 is busy", "it does not fit", "the state is damaged",
 		"the state is from another PICO-8, shim, firmware or device", "PICO-8 has other files open than in the state" };
 
 	/* Give the memory back; it would do for the next one, but there may never be one. */
@@ -410,19 +418,16 @@ static bool done(const char *what, uint32_t answer)
 /* The most it can be, in whole MB so that it seldom changes. */
 RETRO_API size_t retro_serialize_size(void)
 {
-	uint32_t n = 0;
-
 	if (ask(P8N_SIZE) != P8N_OK) return 0;
-	memcpy(&n, state_mem() + 4, 4);
-	return (n + 0xfffffu) & ~(size_t)0xfffff;
+	return (state_size(state_mem()) + 0xfffffu) & ~(size_t)0xfffff;
 }
 
 RETRO_API bool retro_serialize(void *d, size_t n)
 {
-	uint32_t a = ask(P8N_SAVE), size = 0;
+	uint32_t a = ask(P8N_SAVE), size;
 
 	if (a == P8N_OK) {
-		memcpy(&size, state_mem() + 4, 4);
+		size = state_size(state_mem());
 		if (size <= n) {
 			memcpy(d, state_mem(), size);
 			memset((char *)d + size, 0, n - size);
@@ -433,10 +438,10 @@ RETRO_API bool retro_serialize(void *d, size_t n)
 
 RETRO_API bool retro_unserialize(const void *d, size_t n)
 {
-	uint32_t size = 0, a = P8N_DAMAGED;
+	uint32_t size = n >= 8 ? state_size(d) : 0, a = P8N_DAMAGED;
 
-	if (n >= 8) memcpy(&size, (const char *)d + 4, 4);
-	if (c.m && size >= 8 && size <= n && size <= P8N_STATE_MAX) {
+	if (!c.m) return false;
+	if (size >= 8 && size <= n && size <= P8N_STATE_MAX) {
 		memcpy(state_mem(), d, size);
 		a = ask(P8N_LOAD);
 	}
@@ -471,8 +476,10 @@ RETRO_API void retro_set_environment(retro_environment_t cb)
 RETRO_API bool retro_load_game(const struct retro_game_info *game)
 {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+	uint64_t quirks = RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE | RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT;
 
 	if (!env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt)) return false;
+	env_cb(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS, &quirks);
 	stop();
 	return set_up(game ? game->path : NULL) && start();
 }

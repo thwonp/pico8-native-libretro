@@ -20,7 +20,7 @@
 #define REGIONS 256
 #define PAGES   (32768u * 8)  /* 1 GB of address space */
 
-enum { DATA, RELRO, HEAP, STACK };
+enum { DATA, RELRO, STACK };
 
 struct region { uint64_t start, end, kind; };
 
@@ -53,6 +53,11 @@ _Static_assert(sizeof(struct work) <= P8N_STATE - P8N_WORK, "work");
 static struct work *w;
 static struct state *st;
 static nlink_t threads;
+
+/* glibc from 2.35 on: a few bytes in the thread block that belong to the kernel (rseq). It may kill a
+ * process that changes them, so a load leaves them alone. */
+extern const ptrdiff_t __rseq_offset __attribute__((weak));
+static size_t rseq_size, sys_page;
 
 static uint64_t hash(uint64_t h, const void *p, size_t n)
 {
@@ -139,7 +144,7 @@ static int look(void)
 		while (*name == ' ') name++;
 		if (perm[3] == 's') continue;         /* the memory shared with the core */
 		if (!strncmp(name, "[stack", 6)) kind = STACK;
-		else if (perm[1] == 'w') kind = !strcmp(name, "[heap]") ? HEAP : DATA;
+		else if (perm[1] == 'w') kind = DATA;
 		else if (inode && perm[0] == 'r' && perm[2] != 'x' && in_relro(m[0])) kind = RELRO;
 		if (perm[2] == 'x' && kind >= 0 && kind != STACK) return 0;   /* code made at run time: not PICO-8 */
 		if (kind >= 0) {
@@ -159,12 +164,14 @@ static int look(void)
 	/* Open files: PICO-8 keeps its log open. The same ones have to be open under the same numbers. */
 	w->files = 0;
 	for (int i = 3; i < 64; i++) {
-		char link[32] = "/proc/self/fd/";
+		char *name, link[32] = "/proc/self/fd/";
 
 		link[14] = (char)('0' + i / 10); link[15] = (char)('0' + i % 10); link[16] = 0;
 		if (i < 10) { link[14] = link[15]; link[15] = 0; }
-		if ((k = syscall(SYS_readlinkat, AT_FDCWD, link, w->text, 4096)) > 0)
-			w->files = hash(hash(w->files, &i, sizeof i), w->text, (size_t)k);
+		if ((k = syscall(SYS_readlinkat, AT_FDCWD, link, w->text, 4096)) <= 0) continue;
+		w->text[k] = 0;
+		if ((name = strstr(w->text, ":["))) k = name - w->text;   /* socket:[a new number each time] */
+		w->files = hash(hash(w->files, &i, sizeof i), w->text, (size_t)k);
 	}
 	return 1;
 }
@@ -224,6 +231,25 @@ static uint32_t fits(void)
 	return st->files == w->files ? P8N_OK : P8N_FILES;
 }
 
+/* A page of a state into its place; in NULL: zeros. */
+static void put(uint8_t *p, const uint8_t *in)
+{
+	uintptr_t hole = &__rseq_offset ? (uintptr_t)__builtin_thread_pointer() + (uintptr_t)__rseq_offset : 0;
+	size_t n = PAGE;
+
+	if (hole - (uintptr_t)p < PAGE) {
+		size_t at = hole - (uintptr_t)p, next = at + rseq_size;
+
+		if (next < PAGE) {
+			if (in) memcpy(p + next, in + next, PAGE - next);
+			else memset(p + next, 0, PAGE - next);
+		}
+		n = at;
+	}
+	if (in) memcpy(p, in, n);
+	else memset(p, 0, n);
+}
+
 /* Calls act for each piece of a that is not in b. Both are sorted. */
 static void minus(const struct region *a, uint32_t na, const struct region *b, uint32_t nb,
                   void (*act)(const struct region *whole, uint64_t start, uint64_t end))
@@ -259,9 +285,9 @@ static void load(void)
 	const uint8_t *in = st->page;
 	uint32_t i = 0;
 
-	if ((uint64_t)syscall(SYS_brk, 0) != st->brk) {
-		if ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look()) _exit(1);
-	}
+	/* The kernel keeps the heap's end itself; the rest are mappings like any other. */
+	if ((uint64_t)syscall(SYS_brk, 0) != st->brk &&
+	    ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look())) _exit(1);
 	minus(st->r, st->n, w->r, w->n, add);
 	minus(w->r, w->n, st->r, st->n, drop);
 	for (uint32_t k = 0; k < st->n; k++)
@@ -270,15 +296,15 @@ static void load(void)
 
 			if (st->r[k].kind == RELRO) {
 				/* The same but for the stack and pointer guards, which are new in every process. */
-				uintptr_t big = getauxval(AT_PAGESZ), a = (uintptr_t)p & ~(big - 1);
+				uintptr_t a = (uintptr_t)p & ~(uintptr_t)(sys_page - 1);
 
 				if (has && memcmp(p, in, PAGE)) {
-					if (mprotect((void *)a, big, PROT_READ | PROT_WRITE)) _exit(1);
+					if (mprotect((void *)a, sys_page, PROT_READ | PROT_WRITE)) _exit(1);
 					memcpy(p, in, PAGE);
-					mprotect((void *)a, big, PROT_READ);
+					mprotect((void *)a, sys_page, PROT_READ);
 				}
-			} else if (has) memcpy(p, in, PAGE);
-			else if (!zero(p)) memset(p, 0, PAGE);
+			} else if (has) put(p, in);
+			else if (!zero(p)) put(p, NULL);
 			if (has) in += PAGE;
 		}
 }
@@ -306,6 +332,9 @@ void state_init(struct p8n_shm *m)
 	w = (struct work *)((char *)m + P8N_WORK);
 	st = (struct state *)((char *)m + P8N_STATE);
 	threads = count_threads();
+	sys_page = getauxval(AT_PAGESZ);
+	rseq_size = getauxval(27 /* AT_RSEQ_FEATURE_SIZE */);
+	if (rseq_size < 32) rseq_size = 32;
 }
 
 /* After a load this returns where the state was saved, with that time's memory: only what is shared is new. */

@@ -131,8 +131,8 @@ int main(int argc, char **argv)
 				if ((t = next - ms()) > 0) usleep((useconds_t)(t * 1000));
 				else next = ms();
 			}
-			printf("runs %d frames %u samples %u worst %.1f ms took %.0f ended %d px %u %u %u %u %u %06x %06x\n", r, frames, samples,
-			       worst, ms() - start, ended, px[0], px[1], px[2], px[3], px[4], px[5], px[6]);
+			printf("runs %d frames %u samples %u worst %.1f ms took %.0f ended %d px %u %u %u %u %u %06x %06x %u\n", r, frames, samples,
+			       worst, ms() - start, ended, px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7]);
 			i++;
 		} else if (!strcmp(cmd, "hz")) { hz = atof(a); i++; }
 		else if (!strcmp(cmd, "pad")) { pad = (unsigned)atoi(a); i++; }

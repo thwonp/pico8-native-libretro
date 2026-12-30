@@ -37,6 +37,17 @@ With `P8N_START` the core leaves the shim to you: it ignores `P8N_SHIM` and sets
 own loader: `/path/ld-linux-aarch64.so.1`, `--library-path`, `/path/lib`, `--preload`, `/path/pico8_native_shim64.so`.
 It must exec PICO-8, not start it as a child.
 
+## Save states
+A state is a copy of PICO-8's memory, taken between two frames, only when the frontend asks. It works in the same
+session and after a restart, but only with the same `pico8_64`, SDL2, shim, firmware and kind of device; any other is
+refused and the running game goes on. About 30 MB, which compresses well. None in Splore.
+
+- The size changes with the cart's memory (`RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE`).
+- Rewind would take a whole state every few frames: too slow, leave it off for this core.
+- A state brings its cartdata along. If the card has other cartdata by then, that is kept as `cdata/NAME.p8d.txt.kept`.
+- A state can only be loaded after a restart if the system lets the core switch off address randomization
+  (`personality`); Linux and Android do, some containers do not.
+
 ## Building
 `make` builds core and shim for the machine you are on, `make check` tests them against a stand-in for PICO-8.
 Needs a C compiler and SDL2's headers (only headers: neither links SDL2).
@@ -48,7 +59,7 @@ Needs a C compiler and SDL2's headers (only headers: neither links SDL2).
 The shim runs inside PICO-8, so it is always built for glibc, also on Android; use one no newer than the device's.
 
 ## Limits
-- No save states, so no rewind. PICO-8 keeps its own saves (cartdata).
+- No rewind. Save states only fit the setup they were made on.
 - One player.
 - Picture and sound can stand still for a moment while Splore downloads.
 - A cart's last save can be lost if the frontend is killed instead of closed.
