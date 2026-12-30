@@ -3,24 +3,26 @@
  * PICO-8 has one thread and so has this: sound is made inside the SDL calls PICO-8 makes anyway. */
 #include <SDL.h>
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <unistd.h>
 #include "p8n_shm.h"
 
 #define REAL(f) ((__typeof__(f) *)dlsym(RTLD_NEXT, #f))
+#define TICK_US 16667
 #define SUBSYSTEMS (SDL_INIT_AUDIO | SDL_INIT_VIDEO | SDL_INIT_EVENTS)   /* TIMER starts a thread, for a call PICO-8 never makes */
 
 static struct {
 	struct p8n_shm *m;
 	pid_t parent;
 	SDL_Window *win;
-	int64_t now;               /* PICO-8's time, us */
+	int64_t now, end;          /* PICO-8's time, us, and how far this tick lets it go */
+	uint32_t seen;             /* the tick end belongs to */
 	uint32_t shown;            /* tick of the last picture */
 	SDL_AudioCallback cb;
 	void *cb_user;
@@ -61,7 +63,7 @@ __attribute__((constructor)) static void load(void)
 		fprintf(stderr, "pico8-native shim: not started by a core of the same version\n");
 		_exit(1);
 	}
-	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	ioctl(fd, FIOCLEX);   /* not fcntl: on 32-bit it asks for glibc 2.28 */
 	s.parent = getppid();
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	clean_env();
@@ -103,25 +105,33 @@ static void wait_tick(uint32_t t)
 	pump();
 }
 
-static int64_t limit(uint32_t t) { return (int64_t)t * 1000000 / 60; }
+static uint32_t look(void)
+{
+	uint32_t t = p8n_get(&s.m->tick);
+
+	s.end += (int64_t)(uint32_t)(t - s.seen) * TICK_US;
+	s.seen = t;
+	if (s.now < s.end - TICK_US) s.now = s.end - TICK_US;   /* too slow for this cart: time passes anyway */
+	return t;
+}
 
 /* Time goes in the steps PICO-8 asks for: whole ticks at once halve a 60 fps cart. */
 void SDL_Delay(Uint32 ms)
 {
-	uint32_t t;
-
 	pump();
+	look();
 	s.now += (int64_t)ms * 1000;
-	while (!p8n_get(&s.m->quit) && s.now > limit(t = p8n_get(&s.m->tick))) wait_tick(t);
+	while (!p8n_get(&s.m->quit) && s.now > s.end) {
+		wait_tick(s.seen);
+		look();
+	}
 	if (p8n_get(&s.m->quit)) REAL(SDL_Delay)(ms);
 }
 
 Uint32 SDL_GetTicks(void)
 {
-	int64_t least = limit(p8n_get(&s.m->tick)) - limit(1);
-
 	pump();
-	if (s.now < least) s.now = least;   /* too slow for this cart: time passes anyway */
+	look();
 	return (Uint32)(s.now / 1000);
 }
 
@@ -185,8 +195,15 @@ int SDL_GetDisplayBounds(int i, SDL_Rect *r)
  * read the newest picture while the next is drawn. */
 static void before_show(void)
 {
-	if (s.m->frame && p8n_get(&s.m->tick) == s.shown) wait_tick(s.shown);
-	s.shown = p8n_get(&s.m->tick);
+	int64_t off;
+
+	if (s.m->frame && look() == s.shown) wait_tick(s.shown);
+	s.shown = look();
+	/* PICO-8's 60 fps are 59.5 by its own clock, which would leave out a picture every two seconds.
+	 * So pull the clock along until pictures fall in the middle of a tick, a little at a time:
+	 * on a device too slow for the cart PICO-8 must still see that time is lost. */
+	off = s.now + TICK_US / 2 - s.end;
+	s.end += off > 500 ? 500 : off < -500 ? -500 : off;
 }
 
 static void show(void)

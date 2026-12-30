@@ -39,7 +39,7 @@ int main(int argc, char **argv)
 	tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, 128, 128);
 	if (!tex || SDL_OpenAudio(&want, NULL)) return 1;
 	SDL_PauseAudio(0);
-	step = strcmp(how, "30") ? 16667 : 33333;
+	step = strcmp(how, "30") ? 16803 : 33607;   /* as measured in PICO-8 0.2.7 */
 	last = SDL_GetTicks();
 	for (;;) {
 		SDL_Event e;

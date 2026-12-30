@@ -34,7 +34,7 @@ suite() {
 
 	host 60 "$CART" run 60 run 600 pad 1 run 1 pad 82 run 1 pad 0 run 1 touch 100 20 run 1 touch - run 1 type 'aé
 ' run 5 unload
-	ok "60 fps: a picture per run"                is "$(num 2 4) >= 597"
+	ok "60 fps: a picture in every run"           is "$(num 2 4) == 600"
 	ok "sound: 367.5 samples a run"               is "($(num 2 6) - 220500)^2 <= 736^2"
 	ok "a press shows in the same run"            [ "$(num 3 18)" = 1 ]
 	ok "several buttons"                          [ "$(num 4 18)" = 82 ]
@@ -48,7 +48,7 @@ suite() {
 		"-home $HOME8 -root_path $T/my carts -desktop $HOME8/desktop -joystick 0 -pixel_perfect 1 -run $CART " ]
 
 	host 30 "$CART" run 60 run 600
-	ok "30 fps: a picture in every second run"    is "$(num 2 4) >= 297 && $(num 2 4) <= 303"
+	ok "30 fps: a picture in every second run"    is "$(num 2 4) == 300"
 	host menu "$CART" run 60 run 300
 	ok "redrawing without limit: one per run"     is "$(num 2 4) == 300 && $(num 2 15) - $(num 1 15) == 300"
 
