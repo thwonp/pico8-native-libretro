@@ -16,6 +16,11 @@ its core folder. Load a `.p8` or `.p8.png` cart, or start the core without conte
 
 D-pad, B = O, A = X, Start = pause. A finger or the mouse is PICO-8's mouse. A keyboard types.
 
+For a frontend with an on-screen keyboard the core exports one function that is not libretro's:
+`unsigned retro_text_box(void)`, whether Splore's search box is open. 0 unknown (this build of PICO-8 does not say),
+1 closed, 2 open. Text, Return and Escape go through the core's keyboard callback. Send Escape only while the box is
+open: elsewhere in Splore it opens the exit menu. The box holds 22 characters and always opens empty.
+
 PICO-8 needs an SDL2 that can run without a screen (the "dummy" video driver). Some handhelds' own SDL2 cannot; the
 log says so. Put one that can in a folder and name it in `P8N_LIBS`.
 
@@ -49,7 +54,8 @@ refused and the running game goes on. 10 to 20 MB, or 1 to 2 MB compressed: the 
   refused, and the cart starts from the newer one. A later load, the player's own choice, is done, and the card's file is
   kept as `cdata/NAME.p8d.txt.kept`, once per cart until the frontend closes it.
 - PICO-8 may write a cart's last change only when it ends, after the state. If the game has not gone on since, the shim
-  gives that file a date between 1981 and 2014 that names the state, so a resume still works. Leave the date alone.
+  gives that file a date between 1981 and 2014, made from the state and the contents, so a resume still works. Leave
+  the date alone.
 - A state can only be loaded after a restart if the system lets the core switch off address randomization
   (`personality`); Linux and Android do, some containers do not.
 

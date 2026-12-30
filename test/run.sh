@@ -90,6 +90,27 @@ suite() {
 	ok "no content: Splore"                       is "$(grep -c -- '^-splore' "$HOME8/args") == 1 && $(grep -c -- '^-run' "$HOME8/args") == 0"
 	host 60 "$T/nowhere/SPLORE.p8" run 10
 	ok "a name like Splore.p8, no file"           [ "$(tail -1 "$HOME8/args")" = -splore ]
+	boxes() { grep '^box' "$T/out" | tr -dc 0-9; }
+	esc=$(printf '\033')
+	host box "" run 10 box pad 16 run 2 box pad 0 run 2 type 'ab
+' run 1 box run 9 box pad 16 run 2 box pad 0 type "$esc" run 3 box
+	ok "search box: opened, searched, Escape"     [ "$(boxes)" = 122121 ]
+	ok "  Escape typed"                           is "$((0x$(num 7 21) & 255)) == 41"
+	strip -o "$T/stripped" "$SYSTEM_DIR/pico8_64"
+	P8N_BIN="$T/stripped" host box "" run 10 box pad 16 run 2 box pad 0 type 'a
+' run 9 box
+	ok "  unknown build: it says so"              is "$(boxes) == 0 && $(num 3 19) == 97"
+	# started as something else than what runs
+	printf '#!/bin/bash\nexport LD_PRELOAD="%s"\nexec -a "%s" "$@"\n' "$REAL_SHIM" "$T/another" >"$T/start"
+	chmod +x "$T/start"
+	cp "$SYSTEM_DIR/pico8_64" "$T/another"
+	P8N_START="$T/start" host box "" run 10 box
+	ok "  started by another name"                [ "$(boxes)" = 1 ]
+	at=$(($(objdump -d "$T/another" | awk '/<splore_entering_text>:/ { getline; print "0x" $1 }' | tr -d :)))   # address and offset: the same page
+	at=$((at - $(readelf -lW "$T/another" | awk '/LOAD.* E / { print $3 " - " $2 }' | sed 's/^/(/; s/$/)/')))
+	printf '\252' | dd of="$T/another" bs=1 seek=$at conv=notrunc 2>/dev/null
+	P8N_START="$T/start" host box "" run 10 box pad 16 run 2 box
+	ok "  another program's file: unknown"        is "$(boxes) == 0 && $(num 2 4) > 0"
 	host 60 "$CART" run 30 reset run 30
 	ok "reset starts it again"                    is "$(num 2 15) < 60 && $(num 2 4) >= 28"
 
@@ -176,6 +197,16 @@ suite() {
 		date=$(stat -c %Y "$cd")                  # that one was loaded and quit at once: written again
 		host late "$CART" load "$T/st" run 1
 		ok "      and again after quitting it"    is "$(grep -c '^load ok load_ms' "$T/out") == 1 && $date % 2 == 0 && $date < 1420900000"
+		# a newer file put over that one, which keeps its date
+		echo 1 >"$cd"
+		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" unload
+		cp -p "$cd" "$T/late"
+		echo 999 >"$cd.sync"; touch -r "$cd" "$cd.sync"; mv "$cd.sync" "$cd"
+		host late "$CART" load "$T/st" run 1
+		n=$(grep -c 'cartdata on the card is newer' "$T/err")
+		cp -p "$T/late" "$cd"
+		host late "$CART" load "$T/st" run 1
+		ok "    replaced, with the same date"     is "$n == 1 && $(grep -c '^load ok load_ms' "$T/out") == 1"
 		# two states of one moment, a slot and the frontend's own
 		echo 1 >"$cd"; echo old >"$cd.kept"
 		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/slot" save "$T/st" unload

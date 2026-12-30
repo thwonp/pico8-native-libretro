@@ -27,6 +27,7 @@
 #define STATE_MS 500     /* for PICO-8 to come to a tick's end when a state is wanted */
 
 #define KEY_RETURN    40   /* SDL scancodes */
+#define KEY_ESCAPE    41
 #define KEY_BACKSPACE 42
 
 extern char **environ;
@@ -468,6 +469,7 @@ static void RETRO_CALLCONV keyboard(bool down, unsigned code, uint32_t ch, uint1
 {
 	uint32_t v = code == RETROK_RETURN ? P8N_KEY | KEY_RETURN
 	           : code == RETROK_BACKSPACE ? P8N_KEY | KEY_BACKSPACE
+	           : code == RETROK_ESCAPE ? P8N_KEY | KEY_ESCAPE
 	           : ch >= 32 && ch != 127 && ch < 0x10000 ? ch : 0;
 
 	(void)mods;
@@ -577,6 +579,11 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *i)
 {
 	*i = (struct retro_system_av_info){ .geometry = { 128, 128, 128, 128, 1.0f }, .timing = { 60.0, P8N_RATE } };
 }
+
+/* Not libretro's: whether Splore's search box is open, so that the frontend can bring up a keyboard.
+ * 0 unknown (this PICO-8 does not say), 1 closed, 2 open. As of the last retro_run. */
+RETRO_API unsigned retro_text_box(void);
+RETRO_API unsigned retro_text_box(void) { return c.m ? p8n_get(&c.m->text_box) : P8N_BOX_UNKNOWN; }
 
 RETRO_API unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }

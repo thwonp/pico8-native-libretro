@@ -2,6 +2,7 @@
  * Stands in for PICO-8: the same SDL calls in the same order, and a picture that says what it knows.
  * X takes more memory and changes a word of what came from pico8.dat, O writes cartdata.
  * FAKE: 60, 30, menu (redraws without limit), hang, stubborn (ignores SDL_QUIT), exit, sh,
+ * box (O opens a search box, Return and Escape close it),
  * late (cartdata written only at the end), bye (ends by itself, and leaves a process behind). */
 #include <SDL.h>
 #include <stdio.h>
@@ -11,6 +12,9 @@
 #include <unistd.h>
 
 static Uint32 calls, level;
+static int entering;
+int splore_entering_text(void);   /* as PICO-8's; the shim finds it by name */
+int splore_entering_text(void) { return entering; }
 static struct block { struct block *next; Uint32 n, v[]; } *blocks;
 
 static void sound(void *u, Uint8 *b, int len)
@@ -130,6 +134,11 @@ int main(int argc, char **argv)
 			if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_Z) {   /* cartdata */
 				dget0 = frames;
 				if (strcmp(how, "late")) dset(home);
+			}
+			if (e.type == SDL_KEYDOWN && !strcmp(how, "box")) {
+				int code = e.key.keysym.scancode;
+
+				entering = code == SDL_SCANCODE_Z ? 1 : code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_ESCAPE ? 0 : entering;
 			}
 			if (e.type == SDL_KEYDOWN) downs = downs * 256 + e.key.keysym.scancode;
 			if (e.type == SDL_QUIT && strcmp(how, "stubborn")) {

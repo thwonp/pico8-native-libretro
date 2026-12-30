@@ -29,6 +29,7 @@ enum { P8N_SAVE = 1, P8N_LOAD, P8N_SIZE, P8N_TAKEN };                     /* ask
 enum { P8N_NONE, P8N_OK, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES, P8N_DAT,
        P8N_NEWER, P8N_KEEP };   /* answer */
 enum { P8N_LOADED = 1, P8N_PICTURE, P8N_NO_VIDEO };
+enum { P8N_BOX_UNKNOWN, P8N_BOX_CLOSED, P8N_BOX_OPEN };                   /* text_box; unknown: not a PICO-8 it can be seen in */
 
 struct p8n_shm {
 	uint32_t magic, size;       /* set before the start; the shim exits if they differ */
@@ -52,7 +53,8 @@ struct p8n_shm {
 	uint32_t answer;
 	uint32_t kept;              /* a load has put this cartdata file aside already (hash of its path) */
 	uint32_t resume;            /* the core, with a request: no retro_run yet, so a load is a resume */
-	uint32_t spare[2];
+	uint32_t text_box;          /* Splore's search box, see below */
+	uint32_t spare;
 	uint32_t px[2][128 * 128];  /* XRGB8888 */
 	int16_t  pcm[P8N_PCM];      /* mono; index & (P8N_PCM - 1) */
 };

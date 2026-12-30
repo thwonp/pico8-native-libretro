@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@ static struct {
 	uint32_t saved, sum, mark; /* the last state saved or loaded: today's tick then, and as in struct cdata */
 	FILE *dat;                 /* pico8.dat, while PICO-8 reads it */
 	char dat_path[1024];
+	int (*entering)(void);     /* PICO-8's own: is Splore's search box open? NULL: not found */
 	Uint8 keys[SDL_NUM_SCANCODES];
 } s;
 
@@ -53,6 +55,65 @@ static void clean_env(void)
 	if (*rest) setenv("LD_LIBRARY_PATH", rest, 1);
 	else unsetenv("LD_LIBRARY_PATH");
 	unsetenv("P8N_REST");
+}
+
+/* ---- Splore's search box ---- */
+
+struct look_for { const char *name; const uint8_t *file; size_t size; void *found; };
+
+/* The main program comes first. Its addresses are taken from here, as a loader may have started it. */
+static int in_program(struct dl_phdr_info *i, size_t n, void *user)
+{
+	struct look_for *l = user;
+	const ElfW(Ehdr) *e = (const void *)l->file;
+	const ElfW(Shdr) *h = (const void *)(l->file + e->e_shoff);
+	size_t len = strlen(l->name) + 1;
+
+	(void)n;
+#define INSIDE(at, len) ((at) <= l->size && (len) <= l->size - (at))
+	if (l->size < sizeof *e || memcmp(e->e_ident, ELFMAG, SELFMAG) || e->e_ident[EI_CLASS] != (sizeof(void *) == 8 ? ELFCLASS64 : ELFCLASS32) ||
+	    !INSIDE(e->e_shoff, e->e_shnum * sizeof *h)) return 1;
+	for (int k = 0; k < e->e_shnum; k++) {
+		const ElfW(Sym) *y = (const void *)(l->file + h[k].sh_offset);
+		const ElfW(Shdr) *names = h + h[k].sh_link;
+
+		if (h[k].sh_type != SHT_SYMTAB || h[k].sh_link >= e->e_shnum || !INSIDE(h[k].sh_offset, h[k].sh_size) ||
+		    !INSIDE(names->sh_offset, names->sh_size)) continue;
+		for (size_t left = h[k].sh_size / sizeof *y; left; left--, y++) {
+			if (y->st_name >= names->sh_size || names->sh_size - y->st_name < len || !y->st_size || y->st_size > 64 ||
+			    memcmp(l->file + names->sh_offset + y->st_name, l->name, len)) continue;
+			/* Is that file what runs? The same code has to be there. */
+			for (int p = 0; p < i->dlpi_phnum; p++) {
+				const ElfW(Phdr) *seg = &i->dlpi_phdr[p];
+				size_t at = y->st_value - seg->p_vaddr;
+				void *code = (void *)(i->dlpi_addr + y->st_value);
+
+				if (seg->p_type == PT_LOAD && seg->p_flags & PF_X && seg->p_flags & PF_R && y->st_value >= seg->p_vaddr &&
+				    at < seg->p_filesz && y->st_size <= seg->p_filesz - at && INSIDE(seg->p_offset + at, y->st_size) &&
+				    !memcmp(code, l->file + seg->p_offset + at, y->st_size)) l->found = code;
+			}
+		}
+	}
+#undef INSIDE
+	return 1;
+}
+
+/* PICO-8 has a function for it, named only in its file's .symtab, where dlsym() does not look. */
+static void find_entering(void)
+{
+	struct look_for l = { .name = "splore_entering_text" };
+	int fd = open(program_invocation_name, O_RDONLY | O_CLOEXEC);
+	struct stat64 t;
+	void *f = MAP_FAILED;
+
+	if (fd < 0) return;
+	if (!fstat64(fd, &t) && t.st_size > 0) f = mmap(NULL, l.size = (size_t)t.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+	close(fd);
+	if (f == MAP_FAILED) return;
+	l.file = f;
+	dl_iterate_phdr(in_program, &l);
+	munmap(f, l.size);
+	s.entering = (int (*)(void))l.found;
 }
 
 __attribute__((constructor)) static void load(void)
@@ -71,6 +132,7 @@ __attribute__((constructor)) static void load(void)
 	clean_env();
 	personality((unsigned long)personality(0xffffffff) & ~(unsigned long)ADDR_NO_RANDOMIZE);   /* for wget */
 	state_init(s.m);
+	find_entering();
 	p8n_set(&s.m->up, P8N_LOADED);
 }
 
@@ -158,24 +220,28 @@ static long read_cdata(const char *path, char *b, size_t n, int64_t *time)
 	return k;
 }
 
+/* The date: 1981 to 2014. Even: vfat counts in steps of two seconds. */
+static uint32_t marked(uint32_t mark, uint32_t sum) { return 347155200u + (mark ^ sum) % (1u << 29) * 2; }
+
 /* A state brings its own cartdata, as it does everywhere, and the cart's next change writes that to the
  * card. So if the card's is another one by now, a resume (a load before the first run) is refused: the cart
  * starts from its newest cartdata. A state the player picks is loaded, and the card's file kept as FILE.kept:
  * the one from before the first such load of this session.
  *
  * PICO-8 writes up to a second late, and once more when it ends. If the game has not gone on since the state,
- * that is the state's own: last_write() gives such a file the state's mark for its date. No other date says
- * anything: a cart can save a moment after a state, and clocks are set back. */
+ * that is the state's own: last_write() gives such a file a date made from the state's mark and what is in it.
+ * No other date says anything: a cart can save a moment after a state, clocks are set back, and Android may give
+ * a file that is renamed over another one the old one's date. */
 uint32_t cdata_before_load(const struct cdata *then)
 {
 	char b[8192], to[sizeof then->path + 8], tmp[sizeof then->path + 8];   /* the file has 64 numbers: under 1 KB */
 	int64_t time = 0;
 	long n = read_cdata(then->path, b, sizeof b, &time);
-	uint32_t who = sum(then->path, (long)strlen(then->path)) | 1;
+	uint32_t is = sum(b, n), who = sum(then->path, (long)strlen(then->path)) | 1;
 	int fd, ok;
 
 	if (n < 0) return P8N_KEEP;
-	if (!n || sum(b, n) == then->sum || time == then->mark) return P8N_OK;
+	if (!n || is == then->sum || time == marked(then->mark, is)) return P8N_OK;
 	if (s.m->resume) return P8N_NEWER;
 	if (s.m->kept == who) return P8N_OK;
 	snprintf(to, sizeof to, "%s.kept", then->path);
@@ -187,13 +253,13 @@ uint32_t cdata_before_load(const struct cdata *then)
 	return P8N_OK;
 }
 
-/* A date of 1981 to 2014 that only this state has. Even: vfat counts in steps of two seconds. */
+/* A number only this state has. */
 static uint32_t new_mark(void)
 {
 	struct timeval t;
 
 	gettimeofday(&t, NULL);
-	return 347155200u + sum((char *)&t, sizeof t) % (1u << 29) * 2;
+	return sum((char *)&t, sizeof t) | 1;
 }
 
 /* The core wants a state saved or loaded. After a load everything here is as it was at the save,
@@ -227,22 +293,26 @@ static void state(uint32_t ask)
 }
 
 /* PICO-8 has written its last. If the game has not gone on since a state was saved or loaded, as when the
- * frontend saves and quits, that belongs to the state: it gets the state's mark. Where a date cannot be set,
+ * frontend saves and quits, that belongs to the state, and its date says so. Where a date cannot be set,
  * or PICO-8 is killed before this, the resume is refused: that costs the place, not the save. */
 __attribute__((destructor)) static void last_write(void)
 {
-	struct timespec t[2] = { { .tv_nsec = UTIME_OMIT }, { .tv_sec = s.mark } };
+	struct timespec t[2] = { { .tv_nsec = UTIME_OMIT } };
 	char b[8192];
 	int64_t time;
+	uint32_t is;
 	long n;
 
 	if (!s.m || !s.mark || s.m->tick - s.saved > p8n_get(&s.m->quit)) return;   /* quitting takes a tick */
-	if ((n = read_cdata(s.cdata, b, sizeof b, &time)) > 0 && sum(b, n) != s.sum) utimensat(AT_FDCWD, s.cdata, t, 0);
+	if ((n = read_cdata(s.cdata, b, sizeof b, &time)) <= 0 || (is = sum(b, n)) == s.sum) return;
+	t[1].tv_sec = marked(s.mark, is);
+	utimensat(AT_FDCWD, s.cdata, t, 0);
 }
 
 /* PICO-8 is finished with tick t: sleep until the core gives another. */
 static void wait_tick(uint32_t t)
 {
+	if (s.entering) s.m->text_box = s.entering() ? P8N_BOX_OPEN : P8N_BOX_CLOSED;
 	p8n_set(&s.m->done, t);
 	p8n_wake(&s.m->done);
 	while (p8n_get(&s.m->tick) == t && !p8n_get(&s.m->quit)) {

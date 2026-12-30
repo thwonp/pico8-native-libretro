@@ -4,7 +4,8 @@
  *   hz N         runs a second from here on
  *   pad MASK     hold buttons: 1 left 2 right 4 up 8 down 16 O 32 X 64 pause
  *   touch X Y    hold a finger there (0-127); touch - lets go
- *   type TEXT    keys, \n is Return
+ *   type TEXT    keys, \n is Return, ESC is Escape
+ *   box          Splore's search box: 0 unknown, 1 closed, 2 open
  *   sleep MS     no runs, as a paused frontend
  *   shot FILE    the last picture, as PPM
  *   sound FILE   append sound from here on, 16-bit stereo 22050 Hz
@@ -103,6 +104,7 @@ int main(int argc, char **argv)
 	F(retro_set_environment); F(retro_init); F(retro_set_video_refresh); F(retro_set_audio_sample_batch);
 	F(retro_set_input_poll); F(retro_set_input_state); F(retro_load_game); F(retro_run); F(retro_reset);
 	F(retro_unload_game); F(retro_deinit); F(retro_serialize_size); F(retro_serialize); F(retro_unserialize);
+	unsigned (*box)(void) = (unsigned (*)(void))dlsym(so, "retro_text_box");
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (getenv("LEAK")) dup(open(getenv("LEAK"), O_RDONLY));   /* fds the child must not get */
 	retro_set_environment_(environment);
@@ -142,7 +144,8 @@ int main(int argc, char **argv)
 		} else if (!strcmp(cmd, "type")) {
 			for (; *a; a++) key(true, *a == '\n' ? RETROK_RETURN : (unsigned)*a, (uint32_t)*a, 0);
 			i++;
-		} else if (!strcmp(cmd, "sleep")) { usleep((useconds_t)atoi(a) * 1000); i++; }
+		} else if (!strcmp(cmd, "box")) printf("box %u\n", box());
+		else if (!strcmp(cmd, "sleep")) { usleep((useconds_t)atoi(a) * 1000); i++; }
 		else if (!strcmp(cmd, "shot")) {
 			FILE *f = fopen(a, "wb");
 
