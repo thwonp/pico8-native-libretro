@@ -406,7 +406,8 @@ static uint32_t ask(uint32_t what)
 static bool done(const char *what, uint32_t answer)
 {
 	static const char *const why[] = { "no PICO-8 running, or Splore", "", "PICO-8 is busy", "it does not fit", "the state is damaged",
-		"the state is from another PICO-8, shim, firmware or device", "PICO-8 has other files open than in the state" };
+		"the state is from another PICO-8, shim, firmware or device", "PICO-8 has other files open than in the state",
+		"pico8.dat is another one" };
 
 	/* Give the memory back; it would do for the next one, but there may never be one. */
 	if (c.m) madvise(state_mem(), P8N_STATE_MAX, MADV_REMOVE);

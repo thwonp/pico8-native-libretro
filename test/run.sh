@@ -33,6 +33,7 @@ suite() {
 	echo "$1"
 	rm -rf "$SYSTEM_DIR"/* "$SAVE_DIR"
 	cp "$B/$2" "$SYSTEM_DIR/pico8_64"
+	head -c 1700000 /dev/urandom >"$SYSTEM_DIR/pico8.dat"
 
 	host 60 "$CART" run 60 run 600 pad 1 run 1 pad 82 run 1 pad 0 run 1 touch 100 20 run 1 touch - run 1 type 'aé
 ' run 5 unload
@@ -126,6 +127,16 @@ suite() {
 	ok "    and the game goes on"                 is "$(num 4 15) == $(num 1 15) + 3"
 	host 60 "$CART" run 60 load "$T/cut" run 1 load "$T/byte" run 1
 	ok "  a damaged one too"                      is "$(grep -c 'is damaged' "$T/err") == 2 && $(num 3 15) == $(num 1 15) + 2"
+	# pico8.dat: 1.6 MB of it in memory, and not in the state
+	{ head -c 70000 "$SYSTEM_DIR/pico8.dat"; printf x; tail -c +70002 "$SYSTEM_DIR/pico8.dat"; } >"$T/dat2"
+	cp "$SYSTEM_DIR/pico8.dat" "$T/dat1"
+	n=$(gzip -c "$T/st" | wc -c)
+	host 60 "$CART" run 60 save "$T/st" run 1 sh "cp $T/dat2 $SYSTEM_DIR/pico8.dat" load "$T/st" run 1 save "$T/own" sh "rm $SYSTEM_DIR/pico8.dat" \
+		load "$T/st" run 1 save "$T/whole" run 9 load "$T/whole" run 1 sh "cp $T/dat1 $SYSTEM_DIR/pico8.dat" load "$T/st" run 1
+	ok "  pico8.dat is not in it"                 is "$n < 1000000 && $(gzip -c "$T/whole" | wc -c) > 1400000"
+	ok "    another one, or none: refused"        is "$(grep -c 'pico8.dat is another' "$T/err") == 2 && $(num 4 15) == $(num 2 15) + 2"
+	ok "    saved without it"                     is "$(num 6 15) == $(num 4 15) + 1 && $(num 6 22) == 0"
+	ok "    there again"                          is "$(num 7 15) == $(num 2 15) && $(num 7 22) == 0"
 	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 60 pad 16 run 1 sh "cp '$HOME8/cdata/a.p8d.txt' '$T/new'" load "$T/st" \
 		pad 0 run 1 pad 16 run 1 pad 0 load "$T/st" run 1
 	ok "  newer cartdata is kept, once"           cmp -s "$T/new" "$HOME8/cdata/a.p8d.txt.kept"

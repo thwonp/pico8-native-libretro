@@ -35,6 +35,8 @@ static struct {
 	int quit_sent;
 	char cdata[1024];          /* the cart's cartdata file, once it has asked for it */
 	uint32_t cdata_sum;        /* of its contents when the state was saved */
+	FILE *dat;                 /* pico8.dat, while PICO-8 reads it */
+	char dat_path[1024];
 	Uint8 keys[SDL_NUM_SCANCODES];
 } s;
 
@@ -109,12 +111,33 @@ static void show(void);
 /* PICO-8 reads a cart's cartdata when the cart asks for it, and writes it all after each change. */
 static FILE *note(const char *path, FILE *f)
 {
-	if (strstr(path, "/cdata/") && strlen(path) < sizeof s.cdata) strcpy(s.cdata, path);
+	size_t len = strlen(path);
+
+	if (strstr(path, "/cdata/") && len < sizeof s.cdata) strcpy(s.cdata, path);
+	if (f && f == s.dat) s.dat = NULL;       /* closed, and this is a new one */
+	if (f && len >= 10 && len < sizeof s.dat_path && !strcmp(path + len - 10, "/pico8.dat")) {
+		s.dat = f;
+		strcpy(s.dat_path, path);
+	}
 	return f;
 }
 
 FILE *fopen(const char *path, const char *how)   { return note(path, REAL(fopen)(path, how)); }
 FILE *fopen64(const char *path, const char *how) { return note(path, REAL(fopen64)(path, how)); }
+
+/* PICO-8 reads the large parts of pico8.dat straight to where they stay. */
+size_t fread(void *p, size_t size, size_t n, FILE *f)
+{
+	static __typeof__(fread) *real;
+	long at = -1;
+	size_t k;
+
+	if (!real) real = REAL(fread);
+	if (f != s.dat || size * n < 65536) return real(p, size, n, f);
+	at = ftell(f);
+	if ((k = real(p, size, n, f)) == n) state_from_dat(s.dat_path, p, size * n, at);
+	return k;
+}
 
 static uint32_t sum(const char *b, long n)
 {

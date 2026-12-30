@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Stands in for PICO-8: the same SDL calls in the same order, and a picture that says what it knows.
- * X takes more memory, O writes cartdata.
+ * X takes more memory and changes a word of what came from pico8.dat, O writes cartdata.
  * FAKE: 60, 30, menu (redraws without limit), hang, stubborn (ignores SDL_QUIT), exit, sh. */
 #include <SDL.h>
 #include <stdio.h>
@@ -19,9 +19,38 @@ static void sound(void *u, Uint8 *b, int len)
 	for (int i = 0; i < len / 2; i++) ((Sint16 *)b)[i] = (Sint16)(++level & 0x7fff);
 }
 
+static Uint32 *dat, dat_sum;
+#define DAT 400000   /* words */
+
+static Uint32 add_dat(void)
+{
+	Uint32 v = 0;
+
+	for (Uint32 i = 0; i < DAT; i++) v = v * 31 + dat[i];
+	return v;
+}
+
+/* As PICO-8: from beside the program, in one piece, and not from an even place. */
+static void read_dat(void)
+{
+	char path[4096] = { 0 }, *end;
+	FILE *f;
+
+	if (readlink("/proc/self/exe", path, sizeof path - 16) < 0 || !(end = strrchr(path, '/'))) return;
+	strcpy(end, "/pico8.dat");
+	if (!(f = fopen(path, "rb"))) return;
+	if (fseek(f, 77, SEEK_SET) || !(dat = malloc(DAT * 4)) || fread(dat, 1, DAT * 4, f) != DAT * 4) exit(1);
+	fclose(f);
+	dat_sum = add_dat();
+}
+
 /* X: as a cart that takes more memory, in large and small pieces. */
 static void grow(Uint32 seed)
 {
+	if (dat) {
+		dat[DAT / 2] += seed;
+		dat_sum = add_dat();
+	}
 	for (int i = 0; i < 300; i++) {
 		Uint32 n = i % 100 ? 50 : 500000;
 		struct block *b = malloc(sizeof *b + n * 4);
@@ -38,6 +67,7 @@ static Uint32 check(void)
 {
 	Uint32 good = 0;
 
+	if (dat && add_dat() != dat_sum) return 0xeeeeee;
 	for (struct block *b = blocks; b; b = b->next, good++)
 		for (Uint32 k = 1; k < b->n; k++) if (b->v[k] != b->v[0] + k) return 0xffffff;
 	return good;
@@ -64,6 +94,7 @@ int main(int argc, char **argv)
 	snprintf(path, sizeof path, "%s/log", home);
 	if (!fopen(path, "w")) return 1;   /* stays open, as PICO-8's */
 	if (!strcmp(how, "exit")) return 0;
+	read_dat();
 	if (SDL_Init(0xf231)) return 1;
 	win = SDL_CreateWindow("fake", 0, 0, 512, 512, SDL_WINDOW_FULLSCREEN_DESKTOP);
 	ren = SDL_CreateRenderer(win, -1, 0);
@@ -113,7 +144,7 @@ int main(int argc, char **argv)
 		px[4] = text;
 		px[5] = (Uint32)x << 16 | (Uint32)y << 8 | b;
 		px[6] = downs & 0xffffff;
-		px[7] = blocks ? check() : 0;
+		px[7] = check();
 		SDL_UpdateTexture(tex, NULL, px, 128 * 4);
 		SDL_RenderCopy(ren, tex, NULL, NULL);
 		SDL_RenderPresent(ren);

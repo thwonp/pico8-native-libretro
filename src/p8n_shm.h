@@ -10,7 +10,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#define P8N_MAGIC 0x334e3850u   /* "P8N3"; change it with any layout change */
+#define P8N_MAGIC 0x344e3850u   /* "P8N4"; change it with any layout change */
 #define P8N_KEY   0x80000000u   /* in text[]: an SDL scancode, not a character */
 #define P8N_RATE  22050
 #define P8N_CHUNK 368           /* samples per call of PICO-8's audio callback: one tick, rounded up */
@@ -26,7 +26,7 @@
 #define P8N_STATE_MAX (P8N_MAP - P8N_STATE)
 
 enum { P8N_SAVE = 1, P8N_LOAD, P8N_SIZE, P8N_TAKEN };                     /* ask */
-enum { P8N_NONE, P8N_OK, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES };   /* answer */
+enum { P8N_NONE, P8N_OK, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES, P8N_DAT };   /* answer */
 enum { P8N_LOADED = 1, P8N_PICTURE, P8N_NO_VIDEO };
 
 struct p8n_shm {

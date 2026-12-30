@@ -40,7 +40,8 @@ It must exec PICO-8, not start it as a child.
 ## Save states
 A state is a copy of PICO-8's memory, taken between two frames, only when the frontend asks. It works in the same
 session and after a restart, but only with the same `pico8_64`, SDL2, shim, firmware and kind of device; any other is
-refused and the running game goes on. About 30 MB, which compresses well. None in Splore.
+refused and the running game goes on. 10 to 20 MB, or 1 to 2 MB compressed: the part of PICO-8's memory that is a copy of
+`pico8.dat` is read from that file again. None in Splore.
 
 - The size changes with the cart's memory (`RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE`).
 - Rewind would take a whole state every few frames: too slow, leave it off for this core.

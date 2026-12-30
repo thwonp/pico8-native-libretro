@@ -174,7 +174,8 @@ int main(int argc, char **argv)
 			printf("save %s size %zu size_ms %.1f save_ms %.1f\n", ok ? "ok" : "failed", n, t1 - t, t2 - t1);
 			for (int r = 0; r < rounds && ok; r++) {
 				t = ms();
-				ok = retro_serialize_size_() == n && retro_serialize_(b, n) && retro_unserialize_(b, n);
+				if ((n = retro_serialize_size_())) b = realloc(b, n);   /* it may change */
+				ok = n && retro_serialize_(b, n) && retro_unserialize_(b, n);
 				if (ms() - t > worst) worst = ms() - t;
 				retro_run_();
 			}
