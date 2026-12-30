@@ -170,14 +170,16 @@ suite() {
 		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" unload
 		now=$(cat "$cd")
 		host late "$CART" load "$T/st" run 1
-		ok "    written late: loaded, not kept"   is "$now > 50 && $(grep -c '^load ok load_ms' "$T/out") == 1 && $(grep -c old "$cd.kept") == 1"
+		n=$(grep -c '^load ok load_ms' "$T/out")
+		host late "$CART" run 1 load "$T/st" run 1
+		ok "    written late: loaded, not kept"   is "$now > 50 && $n == 1 && $(grep -c '^load ok load_ms' "$T/out") == 1 && $(grep -c old "$cd.kept") == 1"
 	fi
 	rm -f "$cd" "$cd.kept"
 	# the core gives up while PICO-8 is stopped, and PICO-8 must not load it later
 	host 60 "$CART" run 60 save "$T/st" run 60 sh 'kill -STOP $CHILD' load "$T/st" sh 'kill -CONT $CHILD' run 60
 	ok "  a request given up is not done later"   is "$(grep -c 'is busy' "$T/err") == 1 && $(num 3 15) >= $(num 2 15) + 58"
 	host bye "$CART" run 120
-	ok "PICO-8 ends by itself: nothing left"      is "$(grep -c 'PICO-8 has ended' "$T/err") == 1 && $(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'sleep 98765 *$') == 0"
+	ok "PICO-8 ends by itself"                    is "$(grep -c 'PICO-8 has ended' "$T/err") == 1 && $(cat "$HOME8/left") > 1" && ok "  nor what it had started"              gone "$(cat "$HOME8/left")"
 	# no memory for what the state has more
 	host 60 "$CART" run 60 save "$T/st" pad 32 run 1 pad 0 run 1 save "$T/big" load "$T/st" run 1 \
 		sh 'prlimit --pid $CHILD --as=$(($(awk "/VmSize/ { print \$2 }" /proc/$CHILD/status) * 1024 + 1000000))' load "$T/big" run 60

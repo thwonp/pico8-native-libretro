@@ -152,11 +152,11 @@ static uint32_t sum(const char *b, long n)
 static long read_cdata(const char *path, char *b, size_t n, int64_t *time)
 {
 	int fd = path[0] ? open(path, O_RDONLY | O_CLOEXEC) : -1;
-	struct stat t;
+	struct stat64 t;   /* 32-bit: a card's inode numbers may be larger */
 	long k;
 
 	if (fd < 0) return path[0] && errno != ENOENT ? -1 : 0;
-	k = fstat(fd, &t) ? -1 : read(fd, b, n);
+	k = fstat64(fd, &t) ? -1 : read(fd, b, n);
 	*time = t.st_mtime;
 	close(fd);
 	return k;

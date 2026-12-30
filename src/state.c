@@ -361,8 +361,12 @@ static uint32_t grow(void)
 	uint64_t now = w->brk = (uint64_t)syscall(SYS_brk, 0);
 
 	/* The kernel keeps the heap's end itself; the rest are mappings like any other. */
-	w->full = st->brk > now && ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look());
-	if (!w->full) minus(st->r, st->n, w->r, w->n, add);
+	if (st->brk > now && ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look())) {
+		syscall(SYS_brk, (void *)(uintptr_t)now);   /* not ungrow: w->r may be half a list */
+		return P8N_FULL;
+	}
+	w->full = 0;
+	minus(st->r, st->n, w->r, w->n, add);
 	if (!w->full) return P8N_OK;
 	ungrow();
 	return P8N_FULL;

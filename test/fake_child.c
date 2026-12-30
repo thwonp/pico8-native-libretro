@@ -140,7 +140,10 @@ int main(int argc, char **argv)
 			}
 		}
 		if (!strcmp(how, "hang") && frames == 120) for (;;) sleep(1);
-		if (!strcmp(how, "bye") && frames == 30 && system("sleep 98765 &")) return 1;
+		if (!strcmp(how, "bye") && frames == 30) {
+			snprintf(path, sizeof path, "sleep 1000 & echo $! >%s/left", home);
+			if (system(path)) return 1;
+		}
 		if (!strcmp(how, "bye") && frames == 60) return 0;
 		if (!strcmp(how, "sh") && frames == 1) {
 			snprintf(path, sizeof path, "env >%s/env; wget >%s/wget; ls -l /proc/self/fd >%s/fds", home, home, home);
