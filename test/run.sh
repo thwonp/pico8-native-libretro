@@ -167,10 +167,12 @@ suite() {
 		ok "    the same, whatever its time"      is "$(grep -c '^load ok load_ms' "$T/out") == 1"
 		# PICO-8 writes the last change when it ends, after the state
 		echo 1 >"$cd"; echo old >"$cd.kept"
-		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" unload
+		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" sleep 7000 unload   # a slow card
 		now=$(cat "$cd")
+		cp -p "$cd" "$T/late"
 		host late "$CART" load "$T/st" run 1
 		n=$(grep -c '^load ok load_ms' "$T/out")
+		cp -p "$T/late" "$cd"   # that one has written it again
 		host late "$CART" run 1 load "$T/st" run 1
 		ok "    written late: loaded, not kept"   is "$now > 50 && $n == 1 && $(grep -c '^load ok load_ms' "$T/out") == 1 && $(grep -c old "$cd.kept") == 1"
 	fi
