@@ -28,7 +28,7 @@ static struct {
 	SDL_AudioCallback cb;
 	void *cb_user;
 	int paused, locked;
-	int64_t made;              /* samples, on the scale of tick * 367.5 */
+	int64_t made;              /* sound, in half samples as due() */
 	uint32_t held;             /* buttons PICO-8 has been told of */
 	uint32_t text_tick;        /* one text entry a tick */
 	int tap;                   /* scancode to let go of */
@@ -77,7 +77,9 @@ __attribute__((constructor)) static void load(void)
 
 /* ---- clock and sound ---- */
 
-static int64_t due(void) { return (int64_t)p8n_get(&s.m->tick) * P8N_RATE / 60; }
+/* A tick is 367.5 samples: count halves, so that the callbacks come in the same ticks again after a load. */
+#define HALVES (2 * P8N_RATE / 60)
+static int64_t due(void) { return (int64_t)p8n_get(&s.m->tick) * HALVES; }
 
 static void pump(void)
 {
@@ -86,7 +88,7 @@ static void pump(void)
 
 	if (!s.cb || s.locked) return;
 	/* After a long stall (a download) go on from here, don't make up for it. */
-	if (want - s.made > 4 * P8N_CHUNK) s.made = want - 4 * P8N_CHUNK;
+	if (want - s.made > 8 * P8N_CHUNK) s.made = want - 8 * P8N_CHUNK;
 	while (s.made < want) {
 		uint32_t w = s.m->pcm_w;
 
@@ -96,7 +98,7 @@ static void pump(void)
 		s.locked--;
 		for (int i = 0; i < P8N_CHUNK; i++) s.m->pcm[(w + i) & (P8N_PCM - 1)] = buf[i];
 		p8n_set(&s.m->pcm_w, w + P8N_CHUNK);
-		s.made += P8N_CHUNK;
+		s.made += 2 * P8N_CHUNK;
 	}
 }
 
@@ -164,7 +166,7 @@ static void state(void)
 		s.seen += since;
 		s.shown += since;
 		s.text_tick += since;
-		s.made += due() - (int64_t)(uint32_t)(s.m->tick - since) * P8N_RATE / 60;
+		s.made += (int64_t)(int32_t)since * HALVES;
 		keep_cdata();
 		show();
 	}
