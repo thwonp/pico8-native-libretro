@@ -1,0 +1,8 @@
+/build/
+# PICO-8 is the user's own: never in here.
+pico8
+pico8_64
+pico8_dyn
+pico8_gpio
+pico8.dat
+*.p8.png
