@@ -50,7 +50,7 @@ The shim runs inside PICO-8, so it is always built for glibc, also on Android; u
 ## Limits
 - No save states, so no rewind. PICO-8 keeps its own saves (cartdata).
 - One player.
-- Picture and sound stand still while Splore downloads in the foreground.
+- Picture and sound can stand still for a moment while Splore downloads.
 - A cart's last save can be lost if the frontend is killed instead of closed.
 
 MIT, see [LICENSE](LICENSE).
