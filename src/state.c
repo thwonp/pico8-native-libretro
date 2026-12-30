@@ -371,6 +371,8 @@ static void load(void)
 
 	if ((uint64_t)syscall(SYS_brk, 0) != st->brk &&   /* larger than the state's */
 	    ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look())) _exit(1);
+	minus(st->r, st->n, w->r, w->n, add);   /* what lies where the larger heap was; else grow() has done it */
+	if (w->full) _exit(1);
 	minus(w->r, w->n, st->r, st->n, drop);
 	for (uint32_t k = 0; k < st->n; k++)
 		for (uint8_t *p = (uint8_t *)(uintptr_t)st->r[k].start; p < (uint8_t *)(uintptr_t)st->r[k].end; p += PAGE, i++) {
