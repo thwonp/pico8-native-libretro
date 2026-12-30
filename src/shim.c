@@ -161,30 +161,31 @@ static long read_cdata(char *b, size_t n)
  * load of this session. */
 static void keep_cdata(void)
 {
-	char b[8192], to[sizeof s.cdata + 8];   /* the file has 64 numbers: under 1 KB */
+	char b[8192], to[sizeof s.cdata + 8], tmp[sizeof s.cdata + 8];   /* the file has 64 numbers: under 1 KB */
 	long n = read_cdata(b, sizeof b);
 	uint32_t who = sum(s.cdata, (long)strlen(s.cdata)) | 1;
-	int fd;
+	int fd, ok;
 
 	if (n <= 0 || sum(b, n) == s.cdata_sum || s.m->kept == who) return;
 	snprintf(to, sizeof to, "%s.kept", s.cdata);
-	if ((fd = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) < 0) return;
-	if (write(fd, b, (size_t)n) == n) s.m->kept = who;
-	close(fd);
+	snprintf(tmp, sizeof tmp, "%s.new", s.cdata);   /* the last one stays until this one is safe */
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) < 0) return;
+	ok = write(fd, b, (size_t)n) == n && !fsync(fd);
+	if (!close(fd) && ok && !rename(tmp, to)) s.m->kept = who;
 }
 
 /* The core wants a state saved or loaded. After a load everything here is as it was at the save,
  * so move it along to the core's tick of today. */
-static void state(void)
+static void state(uint32_t ask)
 {
 	uint32_t since;
 
-	if (s.m->ask == P8N_SAVE) {
+	if (ask == P8N_SAVE) {
 		char b[8192];
 
 		s.cdata_sum = sum(b, read_cdata(b, sizeof b));
 	}
-	if (state_do(s.m, &since)) {
+	if (state_do(s.m, ask, &since)) {
 		s.parent = getppid();
 		s.seen += since;
 		s.shown += since;
@@ -203,8 +204,11 @@ static void wait_tick(uint32_t t)
 	p8n_set(&s.m->done, t);
 	p8n_wake(&s.m->done);
 	while (p8n_get(&s.m->tick) == t && !p8n_get(&s.m->quit)) {
-		if (p8n_get(&s.m->ask)) {
-			state();
+		uint32_t ask = p8n_get(&s.m->ask);
+
+		/* Unless the core has just given up waiting and taken it back. */
+		if (ask && __atomic_compare_exchange_n(&s.m->ask, &ask, P8N_TAKEN, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+			state(ask);
 			t = s.seen;
 			continue;
 		}

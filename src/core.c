@@ -546,8 +546,11 @@ RETRO_API void retro_run(void)
 
 RETRO_API void retro_reset(void)
 {
+	uint32_t kept = c.m ? c.m->kept : 0;
+
 	stop();
 	start();
+	if (c.m) c.m->kept = kept;
 }
 
 RETRO_API void retro_get_system_info(struct retro_system_info *i)

@@ -58,6 +58,8 @@ struct work {
 	struct region relro[64];
 	struct span from[SPANS];
 	int dat;                      /* pico8.dat, open */
+	char dat_path[4096];          /* this process's, not the state's */
+	int full;
 	_Alignas(16) uint8_t page[PAGE];
 	char text[128 << 10];
 	_Alignas(16) char stack[64 << 10];
@@ -337,12 +339,28 @@ static void add(const struct region *r, uint64_t start, uint64_t end)
 	void *p = (void *)(uintptr_t)start;
 
 	if (r->kind == STACK) *(volatile char *)p = 0;   /* it grows */
-	else if (mmap(p, end - start, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != p) _exit(1);
+	else if (mmap(p, end - start, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != p) w->full = 1;
 }
 
 static void drop(const struct region *r, uint64_t start, uint64_t end)
 {
 	if (r->kind != STACK) munmap((void *)(uintptr_t)start, end - start);
+}
+
+/* Gets the memory that the state has and this process has not, or changes nothing. */
+static uint32_t grow(void)
+{
+	uint64_t now = (uint64_t)syscall(SYS_brk, 0);
+
+	/* The kernel keeps the heap's end itself; the rest are mappings like any other. */
+	w->full = st->brk > now && ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look());
+	if (!w->full) {
+		minus(st->r, st->n, w->r, w->n, add);
+		if (!w->full) return P8N_OK;
+		minus(st->r, st->n, w->r, w->n, drop);
+	}
+	syscall(SYS_brk, (void *)(uintptr_t)now);
+	return P8N_FULL;
 }
 
 /* From here on there is no way back, and nothing may use this process's own data. */
@@ -351,10 +369,8 @@ static void load(void)
 	const uint8_t *in = st->page;
 	uint32_t i = 0;
 
-	/* The kernel keeps the heap's end itself; the rest are mappings like any other. */
-	if ((uint64_t)syscall(SYS_brk, 0) != st->brk &&
+	if ((uint64_t)syscall(SYS_brk, 0) != st->brk &&   /* larger than the state's */
 	    ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look())) _exit(1);
-	minus(st->r, st->n, w->r, w->n, add);
 	minus(w->r, w->n, st->r, st->n, drop);
 	for (uint32_t k = 0; k < st->n; k++)
 		for (uint8_t *p = (uint8_t *)(uintptr_t)st->r[k].start; p < (uint8_t *)(uintptr_t)st->r[k].end; p += PAGE, i++) {
@@ -388,12 +404,12 @@ static void work(void)
 	memcpy(w->from, from, sizeof from);
 	if (count_threads() == threads && look()) {
 		/* After look, which lists the open files. Without it everything is stored. */
-		if ((w->dat = open(dat, O_RDONLY | O_CLOEXEC)) < 0) memset(w->from, 0, sizeof w->from);
+		if ((w->dat = open(w->dat_path, O_RDONLY | O_CLOEXEC)) < 0) memset(w->from, 0, sizeof w->from);
 		if (w->ask == P8N_SAVE) w->answer = save();
 		else if (w->ask == P8N_SIZE) {
 			w->answer = P8N_OK;
 			st->size = (uint32_t)sizeof *st + used_pages() * PAGE;
-		} else if ((w->answer = fits()) == P8N_OK) {
+		} else if ((w->answer = fits()) == P8N_OK && (w->answer = grow()) == P8N_OK) {
 			load();
 			back = (ucontext_t *)st->cpu;
 		}
@@ -408,6 +424,7 @@ void state_from_dat(const char *path, const void *p, size_t n, long at)
 
 	if (k == SPANS || at < 0 || strlen(path) >= sizeof dat) return;
 	strcpy(dat, path);
+	if (w) strcpy(w->dat_path, dat);
 	from[k++] = (struct span){ (uintptr_t)p, (uintptr_t)p + n, (uint64_t)at };
 }
 
@@ -415,6 +432,7 @@ void state_init(struct p8n_shm *m)
 {
 	w = (struct work *)((char *)m + P8N_WORK);
 	st = (struct state *)((char *)m + P8N_STATE);
+	strcpy(w->dat_path, dat);
 	threads = count_threads();
 	sys_page = getauxval(AT_PAGESZ);
 	rseq_size = getauxval(27 /* AT_RSEQ_FEATURE_SIZE */);
@@ -422,10 +440,9 @@ void state_init(struct p8n_shm *m)
 }
 
 /* After a load this returns where the state was saved, with that time's memory: only what is shared is new. */
-int state_do(struct p8n_shm *m, uint32_t *since)
+int state_do(struct p8n_shm *m, uint32_t ask, uint32_t *since)
 {
-	w->ask = m->ask;
-	p8n_set(&m->ask, P8N_TAKEN);
+	w->ask = ask;
 	if (w->ask == P8N_SAVE) st->tick = m->tick;
 	getcontext(&w->there);
 	w->there.uc_stack.ss_sp = w->stack;

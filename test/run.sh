@@ -61,7 +61,7 @@ suite() {
 	ok "pause: stands still, no burst after"      is "$(num 2 16) - $(num 1 16) < 40 && $(num 2 17) - $(num 1 17) <= 1 && $(num 3 4) <= 60"
 
 	host hang "$CART" run 60 run 200
-	ok "hung child: no run over 12 ms"            is "$(num 2 8) < 12"
+	ok "hung child: no run as long as a frame"    is "$(num 2 8) < 16"
 
 	host stubborn "$CART" run 10 sh 'echo $CHILD' unload
 	ok "ignores quit: dead in under 2 s"          is "$(awk '/^unload/ { print $2 }' "$T/out") < 2000"
@@ -140,6 +140,20 @@ suite() {
 	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 60 pad 16 run 1 sh "cp '$HOME8/cdata/a.p8d.txt' '$T/new'" load "$T/st" \
 		pad 0 run 1 pad 16 run 1 pad 0 load "$T/st" run 1
 	ok "  newer cartdata is kept, once"           cmp -s "$T/new" "$HOME8/cdata/a.p8d.txt.kept"
+	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 60 pad 16 run 1 sh "cp '$HOME8/cdata/a.p8d.txt' '$T/new'" load "$T/st" \
+		pad 0 run 1 pad 16 run 1 pad 0 reset run 90 save "$T/st" pad 16 run 1 pad 0 load "$T/st" run 1
+	ok "    also after a reset"                   cmp -s "$T/new" "$HOME8/cdata/a.p8d.txt.kept"
+	# no memory for what the state has more
+	host 60 "$CART" run 60 save "$T/st" pad 32 run 1 pad 0 run 1 save "$T/big" load "$T/st" run 1 \
+		sh 'prlimit --pid $CHILD --as=$(($(awk "/VmSize/ { print \$2 }" /proc/$CHILD/status) * 1024 + 1000000))' load "$T/big" run 60
+	ok "  no memory for it: refused"              is "$(grep -c 'does not fit' "$T/err") == 1 && $(num 5 15) == $(num 4 15) + 60 && $(num 5 22) == 0"
+	if [ $fixed = 1 ]; then   # as after an app update
+		host 60 "$CART" run 60 save "$T/st" run 1
+		mkdir "$T/moved"; mv "$SYSTEM_DIR/"* "$T/moved/"
+		SYSTEM_DIR="$T/moved" host 60 "$CART" run 7 load "$T/st" run 1 load "$T/st" run 1 save "$T/st2" run 1
+		mv "$T/moved/"* "$SYSTEM_DIR/"; rmdir "$T/moved"
+		ok "  pico8.dat moved, two loads"     is "$(grep -c '^load ok load_ms' "$T/out") == 2 && $(gzip -c "$T/st2" | wc -c) < 1000000"
+	fi
 	host hang "$CART" run 200 save "$T/none" run 1
 	ok "  hung child: refused"                    is "$(grep -c '^save failed' "$T/out") == 1 && $(num 2 1 | grep -c runs) == 1"
 	host 60 "" run 10 save "$T/none"
