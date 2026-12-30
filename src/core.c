@@ -373,7 +373,10 @@ static bool set_up(const char *content)
 	c.argv[n++] = "-joystick";      c.argv[n++] = "0";
 	c.argv[n++] = "-pixel_perfect"; c.argv[n++] = "1";   /* 0 makes PICO-8 ask SDL for a Raspberry Pi driver */
 	if (splore) c.argv[n++] = "-splore";
-	else { c.argv[n++] = "-run"; c.argv[n++] = c.cart; }
+	else {
+		c.argv[n++] = "-kiosk";   /* before -run: no Favourite in the pause menu, on which PICO-8 0.2.7 crashes after -run */
+		c.argv[n++] = "-run"; c.argv[n++] = c.cart;
+	}
 	c.argv[n] = NULL;
 	return true;
 }

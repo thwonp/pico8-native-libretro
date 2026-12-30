@@ -48,7 +48,7 @@ suite() {
 	ok "quit saves"                               [ -f "$HOME8/saved" ]
 	ok "quit is quick"                            is "$(awk '/^unload/ { print $2 }' "$T/out") < 500"
 	ok "arguments"                                [ "$(sed 1d "$HOME8/args" | tr '\n' ' ')" = \
-		"-home $HOME8 -root_path $T/my carts -desktop $HOME8/desktop -joystick 0 -pixel_perfect 1 -run $CART " ]
+		"-home $HOME8 -root_path $T/my carts -desktop $HOME8/desktop -joystick 0 -pixel_perfect 1 -kiosk -run $CART " ]
 
 	host 30 "$CART" run 60 run 600
 	ok "30 fps: a picture in every second run"    is "$(num 2 4) == 300"
