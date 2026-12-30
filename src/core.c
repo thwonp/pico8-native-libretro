@@ -184,7 +184,7 @@ static void run_child(pid_t parent, int shm, int err, char **envp)
 
 static bool start(void)
 {
-	static char fdv[32], exe[PATH_MAX + 16], preload[PATH_MAX + 16], path[2 * PATH_MAX], libs[2 * PATH_MAX];
+	static char fdv[32], exe[PATH_MAX + 16], preload[PATH_MAX + 16], path[2 * PATH_MAX], libs[PATH_MAX], rest[2 * PATH_MAX];
 	char *add[10], **envp;
 	const char *v, *old;
 	int fd, p[2], e = 0, n = 0;
@@ -219,9 +219,12 @@ static bool start(void)
 		add[n++] = path;
 	}
 	if ((v = getenv("P8N_LIBS")) && *v) {
+		/* Only that folder: the list's length moves the loader's memory, and states fit only the same. */
 		old = getenv("LD_LIBRARY_PATH");
-		snprintf(libs, sizeof libs, "LD_LIBRARY_PATH=%s%s%s", v, old && *old ? ":" : "", old ? old : "");
+		snprintf(libs, sizeof libs, "LD_LIBRARY_PATH=%s", v);
+		snprintf(rest, sizeof rest, "P8N_REST=%s", old ? old : "");   /* for wget */
 		add[n++] = libs;
+		add[n++] = rest;
 	}
 	add[n] = NULL;
 

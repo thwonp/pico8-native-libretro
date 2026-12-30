@@ -221,6 +221,14 @@ suite() {
 		SYSTEM_DIR="$T/moved" host 60 "$CART" run 7 load "$T/st" run 1 load "$T/st" run 1 save "$T/st2" run 1
 		mv "$T/moved/"* "$SYSTEM_DIR/"; rmdir "$T/moved"
 		ok "  pico8.dat moved, two loads"     is "$(grep -c '^load ok load_ms' "$T/out") == 2 && $(gzip -c "$T/st2" | wc -c) < 1000000"
+		# a frontend started another way has another LD_LIBRARY_PATH
+		n=0
+		P8N_LIBS="$T/lib" host 60 "$CART" run 60 save "$T/st" run 1
+		for l in "$T/other" "$T/other:$T/a/third/one" "$T/other:$T/a/third/one:$T/and/one/more/that/is/rather/long:/usr/lib"; do
+			P8N_LIBS="$T/lib" LD_LIBRARY_PATH="$l" host 60 "$CART" run 7 load "$T/st" run 1
+			n=$((n + $(grep -c '^load ok load_ms' "$T/out")))
+		done
+		ok "  other libraries for the frontend"   is "$n == 3"
 	fi
 	host hang "$CART" run 200 save "$T/none" run 1
 	ok "  hung child: refused"                    is "$(grep -c '^save failed' "$T/out") == 1 && $(num 2 1 | grep -c runs) == 1"

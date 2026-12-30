@@ -30,7 +30,7 @@ Environment variables, all optional, read when a game is loaded.
 | `P8N_HOME` | PICO-8's own folder: settings, saves, favorites | `pico8-native` in the save folder |
 | `P8N_ROOT` | the folder a cart sees as its root | the cart's folder |
 | `P8N_PATH` | a folder put first on PICO-8's `PATH`, for a `wget` (Splore downloads with it) | |
-| `P8N_LIBS` | a folder put first on PICO-8's `LD_LIBRARY_PATH`, for an SDL2; `wget` does not get it | |
+| `P8N_LIBS` | PICO-8's `LD_LIBRARY_PATH`, for an SDL2; `wget` gets the frontend's instead | |
 | `P8N_START` | words to put before the program, separated by tabs, the first a full path | |
 
 With `P8N_START` the core leaves the shim to you: it ignores `P8N_SHIM` and sets no `LD_PRELOAD`. For example glibc's

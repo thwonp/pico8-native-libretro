@@ -46,19 +46,13 @@ static struct {
 /* Splore runs wget through sh: neither may get the shim or the core's libraries. */
 static void clean_env(void)
 {
-	const char *libs = getenv("P8N_LIBS"), *path = getenv("LD_LIBRARY_PATH");
-	size_t n = libs ? strlen(libs) : 0;
+	const char *rest = getenv("P8N_REST");
 
 	unsetenv("LD_PRELOAD");
-	if (!n || !path || strncmp(path, libs, n)) return;
-	if (path[n] == ':') {
-		char *rest = strdup(path + n + 1);
-
-		if (rest) setenv("LD_LIBRARY_PATH", rest, 1);
-		free(rest);
-	} else if (!path[n]) {
-		unsetenv("LD_LIBRARY_PATH");
-	}
+	if (!rest) return;
+	if (*rest) setenv("LD_LIBRARY_PATH", rest, 1);
+	else unsetenv("LD_LIBRARY_PATH");
+	unsetenv("P8N_REST");
 }
 
 __attribute__((constructor)) static void load(void)
