@@ -1,5 +1,6 @@
 # For make check with both kinds of shim:
-#   podman build -t p8n-test test && podman run --rm -v "$PWD:/w" -w /w p8n-test make check B=/tmp/b
+# (seccomp: or the checks of states in a new process are left out)
+#   podman build -t p8n-test test && podman run --rm --security-opt seccomp=unconfined -v "$PWD:/w" -w /w p8n-test make check B=/tmp/b
 FROM docker.io/library/debian:trixie
 RUN dpkg --add-architecture i386 && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
 	--no-install-recommends make gcc-multilib libsdl2-dev libsdl2-2.0-0:i386 >/dev/null \
