@@ -81,6 +81,7 @@ suite() {
 	P8N_PATH="$T/bin" P8N_LIBS="$T/lib" LD_LIBRARY_PATH="$T/other" host sh "$CART" run 60
 	ok "system(): our wget"                       [ -s "$HOME8/wget" ]
 	ok "  without the shim or P8N_LIBS"           [ "$(grep -hE '^LD_' "$HOME8/env" "$HOME8/wget" | sort -u)" = "LD_LIBRARY_PATH=$T/other" ]
+	ok "  nor the shared memory"                  is "$(grep -c memfd "$HOME8/fds") == 0 && $(grep -c -- '->' "$HOME8/fds") > 2"
 
 	host 60 "" run 10
 	ok "no content: Splore"                       is "$(grep -c -- '^-splore' "$HOME8/args") == 1 && $(grep -c -- '^-run' "$HOME8/args") == 0"

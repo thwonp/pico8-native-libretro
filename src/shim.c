@@ -3,11 +3,11 @@
  * PICO-8 has one thread and so has this: sound is made inside the SDL calls PICO-8 makes anyway. */
 #include <SDL.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <unistd.h>
@@ -63,7 +63,7 @@ __attribute__((constructor)) static void load(void)
 		fprintf(stderr, "pico8-native shim: not started by a core of the same version\n");
 		_exit(1);
 	}
-	ioctl(fd, FIOCLEX);   /* not fcntl: on 32-bit it asks for glibc 2.28 */
+	syscall(SYS_fcntl, fd, F_SETFD, FD_CLOEXEC);   /* Android refuses ioctl(FIOCLEX) here; fcntl() asks for glibc 2.28 on 32-bit */
 	s.parent = getppid();
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	clean_env();

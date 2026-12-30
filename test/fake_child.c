@@ -59,7 +59,7 @@ int main(int argc, char **argv)
 		}
 		if (!strcmp(how, "hang") && frames == 120) for (;;) sleep(1);
 		if (!strcmp(how, "sh") && frames == 1) {
-			snprintf(path, sizeof path, "env >%s/env; wget >%s/wget", home, home);
+			snprintf(path, sizeof path, "env >%s/env; wget >%s/wget; ls -l /proc/self/fd >%s/fds", home, home, home);
 			if (system(path)) return 1;
 		}
 		if (strcmp(how, "menu")) {
