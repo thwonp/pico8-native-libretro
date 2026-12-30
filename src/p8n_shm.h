@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: MIT
+ * What the core and the shim share. The core may be 64-bit and the shim 32-bit: fixed sizes only.
+ * Counters only grow, and wrap. Write the data, then the counter. */
+#ifndef P8N_SHM_H
+#define P8N_SHM_H
+
+#include <linux/futex.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#define P8N_MAGIC 0x314e3850u   /* "P8N1"; change it with any layout change */
+#define P8N_KEY   0x80000000u   /* in text[]: an SDL scancode, not a character */
+#define P8N_RATE  22050
+#define P8N_CHUNK 368           /* samples per call of PICO-8's audio callback: one tick, rounded up */
+#define P8N_PCM   8192
+#define P8N_TEXT  64
+
+enum { P8N_LOADED = 1, P8N_PICTURE, P8N_NO_VIDEO };
+
+struct p8n_shm {
+	uint32_t magic, size;       /* set before the start; the shim exits if they differ */
+	/* the core writes */
+	uint32_t tick;              /* +1 per retro_run; the shim waits on it */
+	uint32_t quit;              /* 1: SDL_QUIT, and the clock runs free */
+	uint32_t buttons;           /* bit 0-5 left right up down O X, 6 pause */
+	uint32_t buttons2;          /* player 2, reserved: 0 */
+	int32_t  mouse_x, mouse_y;  /* 0-127 */
+	uint32_t mouse_buttons;     /* bit 0 left, 1 right, 2 middle */
+	uint32_t text_w;            /* entries written */
+	uint32_t text[P8N_TEXT];    /* a Unicode character, or P8N_KEY | SDL scancode: one tap */
+	uint32_t pcm_r;             /* samples taken */
+	/* the shim writes */
+	uint32_t up;                /* 1 shim loaded, 2 first picture, 3 SDL has no dummy video driver */
+	uint32_t done;              /* last tick PICO-8 is finished with; the core waits on it */
+	uint32_t frame;             /* pictures shown; the newest is px[frame & 1] */
+	uint32_t text_r;
+	uint32_t pcm_w;             /* samples made */
+	uint32_t px[2][128 * 128];  /* XRGB8888 */
+	int16_t  pcm[P8N_PCM];      /* mono; index & (P8N_PCM - 1) */
+};
+_Static_assert(offsetof(struct p8n_shm, up) == 300, "layout");
+_Static_assert(offsetof(struct p8n_shm, px) == 320, "layout");
+_Static_assert(sizeof(struct p8n_shm) == 147776, "layout");
+
+#define p8n_get(p)    __atomic_load_n(p, __ATOMIC_ACQUIRE)
+#define p8n_set(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
+
+/* Not FUTEX_PRIVATE_FLAG: two processes share these. The kernel wants two longs here, whatever time_t is. */
+static inline void p8n_wait(uint32_t *a, uint32_t seen, long us)
+{
+	long ts[2] = { us / 1000000, us % 1000000 * 1000 };
+
+	syscall(SYS_futex, a, FUTEX_WAIT, seen, ts, NULL, 0);
+}
+
+static inline void p8n_wake(uint32_t *a)
+{
+	syscall(SYS_futex, a, FUTEX_WAKE, 1, NULL, NULL, 0);
+}
+
+#endif

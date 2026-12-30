@@ -1,13 +1,56 @@
 # pico8-native-libretro
 
-A libretro core that runs your own copy of PICO-8. Work in progress, nothing to use yet.
+A libretro core that runs your own copy of PICO-8, for Linux handhelds and Android.
 
-The core starts `pico8_64` (PICO-8's Raspberry Pi build) as a program of its own. A small library loaded into it
-hands its 128x128 picture and its sound to the core, and the buttons to PICO-8. The frontend does the rest: scaling,
-shaders, menu.
+The core starts `pico8_64` (PICO-8's Raspberry Pi build) as a program of its own. A small library loaded into it, the
+shim, hands its 128x128 picture and its sound to the core, and the buttons to PICO-8. The frontend does the rest:
+scaling, shaders, menu. PICO-8's clock runs on the frontend's frames, so when the frontend pauses, PICO-8 stands still.
 
 - PICO-8 is not included. You need `pico8_64` and `pico8.dat` from your own download.
 - Not made or endorsed by Lexaloffle Games. PICO-8 is theirs.
-- No save states, rewind or fast-forward.
+
+## Using it
+Put `pico8_64` and `pico8.dat` in the frontend's system folder, and the core and `pico8_native_shim64.so` together in
+its core folder. Load a `.p8` or `.p8.png` cart, or start the core without content for Splore. A content path named
+`Splore` (any extension, the file need not exist) means Splore too.
+
+D-pad, B = O, A = X, Start = pause. A finger or the mouse is PICO-8's mouse. A keyboard types.
+
+PICO-8 needs an SDL2 that can run without a screen (the "dummy" video driver). Some handhelds' own SDL2 cannot; the
+log says so. Put one that can in a folder and name it in `P8N_LIBS`.
+
+## Settings
+Environment variables, all optional, read when a game is loaded.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `P8N_BIN` | the PICO-8 program | `pico8_64`, else `pico8_dyn`, in the system folder |
+| `P8N_EXE` | where PICO-8 should think it is; it looks for `pico8.dat` there | `P8N_BIN` |
+| `P8N_SHIM` | the shim | beside the core: `pico8_native_shim64.so`, or `32` for a 32-bit PICO-8 |
+| `P8N_HOME` | PICO-8's own folder: settings, saves, favorites | `pico8-native` in the save folder |
+| `P8N_ROOT` | the folder a cart sees as its root | the cart's folder |
+| `P8N_PATH` | a folder put first on PICO-8's `PATH`, for a `wget` (Splore downloads with it) | |
+| `P8N_LIBS` | a folder put first on PICO-8's `LD_LIBRARY_PATH`, for an SDL2; `wget` does not get it | |
+| `P8N_START` | words to put before the program, separated by tabs, the first a full path | |
+
+With `P8N_START` the core leaves the shim to you: it ignores `P8N_SHIM` and sets no `LD_PRELOAD`. For example glibc's
+own loader: `/path/ld-linux-aarch64.so.1`, `--library-path`, `/path/lib`, `--preload`, `/path/pico8_native_shim64.so`.
+It must exec PICO-8, not start it as a child.
+
+## Building
+`make` builds core and shim for the machine you are on, `make check` tests them against a stand-in for PICO-8.
+Needs a C compiler and SDL2's headers (only headers: neither links SDL2).
+
+    make core CC=aarch64-linux-gnu-gcc                        # or the Android NDK's clang
+    make shim64 CC=aarch64-linux-gnu-gcc SDL_CFLAGS=-I/path/to/SDL2/include
+    make shim32 CC32=arm-linux-gnueabihf-gcc SDL_CFLAGS=...   # for pico8_dyn
+
+The shim runs inside PICO-8, so it is always built for glibc, also on Android; use one no newer than the device's.
+
+## Limits
+- No save states, so no rewind. PICO-8 keeps its own saves (cartdata).
+- One player.
+- Picture and sound stand still while Splore downloads in the foreground.
+- A cart's last save can be lost if the frontend is killed instead of closed.
 
 MIT, see [LICENSE](LICENSE).
