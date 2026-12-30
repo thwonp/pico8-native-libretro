@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
  * Stands in for PICO-8: the same SDL calls in the same order, and a picture that says what it knows.
  * X takes more memory and changes a word of what came from pico8.dat, O writes cartdata.
- * FAKE: 60, 30, menu (redraws without limit), hang, stubborn (ignores SDL_QUIT), exit, sh. */
+ * FAKE: 60, 30, menu (redraws without limit), hang, stubborn (ignores SDL_QUIT), exit, sh,
+ * late (cartdata written only at the end), bye (ends by itself, and leaves a process behind). */
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,17 @@ static void sound(void *u, Uint8 *b, int len)
 	(void)u;
 	calls++;
 	for (int i = 0; i < len / 2; i++) ((Sint16 *)b)[i] = (Sint16)(++level & 0x7fff);
+}
+
+static Uint32 dget0;
+
+static void dset(const char *home)
+{
+	char path[4096];
+	FILE *f;
+
+	snprintf(path, sizeof path, "%s/cdata/a.p8d.txt", home);
+	if ((f = fopen(path, "w"))) { fprintf(f, "%u\n", dget0); fclose(f); }
 }
 
 static Uint32 *dat, dat_sum;
@@ -94,6 +106,8 @@ int main(int argc, char **argv)
 	snprintf(path, sizeof path, "%s/log", home);
 	if (!fopen(path, "w")) return 1;   /* stays open, as PICO-8's */
 	if (!strcmp(how, "exit")) return 0;
+	snprintf(path, sizeof path, "%s/cdata/a.p8d.txt", home);   /* cartdata() */
+	if ((f = fopen(path, "r"))) fclose(f);
 	read_dat();
 	if (SDL_Init(0xf231)) return 1;
 	win = SDL_CreateWindow("fake", 0, 0, 512, 512, SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -114,17 +128,20 @@ int main(int argc, char **argv)
 			if (e.type == SDL_TEXTINPUT) text = (Uint8)e.text.text[0];
 			if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_X) grow(frames);
 			if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_Z) {   /* cartdata */
-				snprintf(path, sizeof path, "%s/cdata/a.p8d.txt", home);
-				if ((f = fopen(path, "w"))) { fprintf(f, "%u\n", frames); fclose(f); }
+				dget0 = frames;
+				if (strcmp(how, "late")) dset(home);
 			}
 			if (e.type == SDL_KEYDOWN) downs = downs * 256 + e.key.keysym.scancode;
 			if (e.type == SDL_QUIT && strcmp(how, "stubborn")) {
+				if (!strcmp(how, "late") && dget0) dset(home);
 				snprintf(path, sizeof path, "%s/saved", home);
 				if ((f = fopen(path, "w"))) fclose(f);
 				return 0;
 			}
 		}
 		if (!strcmp(how, "hang") && frames == 120) for (;;) sleep(1);
+		if (!strcmp(how, "bye") && frames == 30 && system("sleep 98765 &")) return 1;
+		if (!strcmp(how, "bye") && frames == 60) return 0;
 		if (!strcmp(how, "sh") && frames == 1) {
 			snprintf(path, sizeof path, "env >%s/env; wget >%s/wget; ls -l /proc/self/fd >%s/fds", home, home, home);
 			if (system(path)) return 1;

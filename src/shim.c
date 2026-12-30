@@ -3,6 +3,7 @@
  * PICO-8 has one thread and so has this: sound is made inside the SDL calls PICO-8 makes anyway. */
 #include <SDL.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/personality.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "state.h"
 
@@ -34,7 +36,6 @@ static struct {
 	int tap;                   /* scancode to let go of */
 	int quit_sent;
 	char cdata[1024];          /* the cart's cartdata file, once it has asked for it */
-	uint32_t cdata_sum;        /* of its contents when the state was saved */
 	FILE *dat;                 /* pico8.dat, while PICO-8 reads it */
 	char dat_path[1024];
 	Uint8 keys[SDL_NUM_SCANCODES];
@@ -147,51 +148,69 @@ static uint32_t sum(const char *b, long n)
 	return h;
 }
 
-static long read_cdata(char *b, size_t n)
+/* -1: there is a file, but it cannot be read. */
+static long read_cdata(const char *path, char *b, size_t n, int64_t *time)
 {
-	int fd = s.cdata[0] ? open(s.cdata, O_RDONLY | O_CLOEXEC) : -1;
-	long k = fd < 0 ? 0 : read(fd, b, n);
+	int fd = path[0] ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+	struct stat t;
+	long k;
 
-	if (fd >= 0) close(fd);
+	if (fd < 0) return path[0] && errno != ENOENT ? -1 : 0;
+	k = fstat(fd, &t) ? -1 : read(fd, b, n);
+	*time = t.st_mtime;
+	close(fd);
 	return k;
 }
 
 /* A state brings its own cartdata, as it does everywhere, and the cart's next change writes that to the
- * card. If the card's is another one by now it is kept as FILE.kept: the one from before the first such
- * load of this session. */
-static void keep_cdata(void)
+ * card. So if the card's is another one by now, a resume (a load before the first run) is refused: the cart
+ * starts from its newest cartdata. A state the player picks is loaded, and the card's file kept as FILE.kept:
+ * the one from before the first such load of this session.
+ *
+ * PICO-8 writes up to a second late, and once more when it ends: what was written within LATE of the save is
+ * the state's own. Earlier than that is not older but a clock that was set back: the file did change. */
+#define LATE 5
+uint32_t cdata_before_load(const struct cdata *then)
 {
-	char b[8192], to[sizeof s.cdata + 8], tmp[sizeof s.cdata + 8];   /* the file has 64 numbers: under 1 KB */
-	long n = read_cdata(b, sizeof b);
-	uint32_t who = sum(s.cdata, (long)strlen(s.cdata)) | 1;
+	char b[8192], to[sizeof then->path + 8], tmp[sizeof then->path + 8];   /* the file has 64 numbers: under 1 KB */
+	int64_t time = 0;
+	long n = read_cdata(then->path, b, sizeof b, &time);
+	uint32_t who = sum(then->path, (long)strlen(then->path)) | 1;
 	int fd, ok;
 
-	if (n <= 0 || sum(b, n) == s.cdata_sum || s.m->kept == who) return;
-	snprintf(to, sizeof to, "%s.kept", s.cdata);
-	snprintf(tmp, sizeof tmp, "%s.new", s.cdata);   /* the last one stays until this one is safe */
-	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) < 0) return;
+	if (n < 0) return P8N_KEEP;
+	if (!n || sum(b, n) == then->sum || (time - then->time <= LATE && then->time - time <= LATE)) return P8N_OK;
+	if (s.m->resume) return P8N_NEWER;
+	if (s.m->kept == who) return P8N_OK;
+	snprintf(to, sizeof to, "%s.kept", then->path);
+	snprintf(tmp, sizeof tmp, "%s.new", then->path);   /* the last one stays until this one is safe */
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) < 0) return P8N_KEEP;
 	ok = write(fd, b, (size_t)n) == n && !fsync(fd);
-	if (!close(fd) && ok && !rename(tmp, to)) s.m->kept = who;
+	if (close(fd) || !ok || rename(tmp, to)) return P8N_KEEP;
+	s.m->kept = who;
+	return P8N_OK;
 }
 
 /* The core wants a state saved or loaded. After a load everything here is as it was at the save,
  * so move it along to the core's tick of today. */
 static void state(uint32_t ask)
 {
+	struct cdata now = { .time = s.m->now };
 	uint32_t since;
 
 	if (ask == P8N_SAVE) {
 		char b[8192];
+		int64_t time;
 
-		s.cdata_sum = sum(b, read_cdata(b, sizeof b));
+		strcpy(now.path, s.cdata);
+		now.sum = sum(b, read_cdata(now.path, b, sizeof b, &time));
 	}
-	if (state_do(s.m, ask, &since)) {
+	if (state_do(s.m, ask, &now, &since)) {
 		s.parent = getppid();
 		s.seen += since;
 		s.shown += since;
 		s.text_tick += since;
 		s.made += (int64_t)(int32_t)since * HALVES;
-		keep_cdata();
 		show();
 	}
 	p8n_set(&s.m->ask, 0);

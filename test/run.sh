@@ -118,9 +118,9 @@ suite() {
 	# one byte of what has to be the same; and a piece missing
 	{ head -c 17 "$T/st"; printf '\252'; tail -c +19 "$T/st"; } >"$T/other"
 	# damaged: the end is zeros, as after a power cut; one byte differs
-	n=$(wc -c <"$T/st")
-	{ head -c 700000 "$T/st"; head -c $((n - 700000)) /dev/zero; } >"$T/cut"
-	{ head -c 300000 "$T/st"; printf '\252\125'; tail -c +300003 "$T/st"; } >"$T/byte"
+	n=$(wc -c <"$T/st"); used=$(od -An -tu4 -j4 -N4 "$T/st" | tr -d ' ')   # the rest is padding
+	{ head -c $((used / 2)) "$T/st"; head -c $((n - used / 2)) /dev/zero; } >"$T/cut"
+	{ head -c $((used - 5000)) "$T/st"; printf '\252\125\252'; tail -c +$((used - 4996)) "$T/st"; } >"$T/byte"
 	head -c 100000 "$T/st" >"$T/short"
 	host 60 "$CART" run 60 load "$T/other" run 1 load "$T/short" run 1 load "$CART" run 1
 	ok "  another's state is refused"             is "$(grep -c '^load failed' "$T/out") == 3 && $(grep -c 'from another' "$T/err") == 1"
@@ -137,12 +137,47 @@ suite() {
 	ok "    another one, or none: refused"        is "$(grep -c 'pico8.dat is another' "$T/err") == 2 && $(num 4 15) == $(num 2 15) + 2"
 	ok "    saved without it"                     is "$(num 6 15) == $(num 4 15) + 1 && $(num 6 22) == 0"
 	ok "    there again"                          is "$(num 7 15) == $(num 2 15) && $(num 7 22) == 0"
-	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 60 pad 16 run 1 sh "cp '$HOME8/cdata/a.p8d.txt' '$T/new'" load "$T/st" \
-		pad 0 run 1 pad 16 run 1 pad 0 load "$T/st" run 1
-	ok "  newer cartdata is kept, once"           cmp -s "$T/new" "$HOME8/cdata/a.p8d.txt.kept"
-	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 60 pad 16 run 1 sh "cp '$HOME8/cdata/a.p8d.txt' '$T/new'" load "$T/st" \
-		pad 0 run 1 pad 16 run 1 pad 0 reset run 90 save "$T/st" pad 16 run 1 pad 0 load "$T/st" run 1
-	ok "    also after a reset"                   cmp -s "$T/new" "$HOME8/cdata/a.p8d.txt.kept"
+	# Cartdata. The rule goes by the file's time: touch makes it a later (or, with a bad clock, an earlier) session's
+	cd="$HOME8/cdata/a.p8d.txt"
+	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 1 sh "echo 664 >'$cd'; touch -d '+1 min' '$cd'" load "$T/st" \
+		pad 0 run 1 pad 16 run 1 pad 0 sh "touch -d '+1 min' '$cd'" load "$T/st" run 1
+	ok "  newer cartdata is kept, once"           [ "$(cat "$cd.kept")" = 664 ]
+	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 1 sh "echo 665 >'$cd'; touch -d '+1 min' '$cd'" load "$T/st" \
+		run 1 reset run 90 save "$T/st" sh "echo 666 >'$cd'; touch -d '+1 min' '$cd'" load "$T/st" run 1
+	ok "    also after a reset"                   is "$(cat "$cd.kept") == 665 && $(grep -c '^load ok load_ms' "$T/out") == 2"
+	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 1 sh "echo 667 >'$cd'; touch -d '+1 min' '$cd'; mkdir '$cd.new'" load "$T/st" \
+		run 1 sh "rmdir '$cd.new'" load "$T/st" run 1
+	ok "    cannot be kept: refused"              is "$(grep -c 'could not be kept' "$T/err") == 1 && $(grep -c '^load ok load_ms' "$T/out") == 1 && $(num 4 15) == $(num 3 15) + 1 && $(cat "$cd.kept") == 667"
+	if [ $fixed = 1 ]; then
+		# a resume, tried twice as Diatom does; then the same state picked by the player
+		host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 1
+		echo 700 >"$cd"; touch -d '+1 min' "$cd"; echo old >"$cd.kept"
+		host 60 "$CART" load "$T/st" load "$T/st" sh "cat '$cd' '$cd.kept' >'$T/after'" run 60 load "$T/st" run 1
+		ok "  resume: newer cartdata, refused"    is "$(grep -c 'cartdata on the card is newer' "$T/err") == 2 && $(num 1 15) < 64 && $(tr '\n' ' ' <"$T/after" | grep -c '^700 old $') == 1"
+		ok "    picked later: loaded, and kept"   is "$(grep -c '^load ok load_ms' "$T/out") == 1 && $(cat "$cd.kept") == 700"
+		touch -d '-3 days' "$cd"
+		host 60 "$CART" load "$T/st" run 1
+		ok "    newer by a clock set back"        is "$(grep -c 'cartdata on the card is newer' "$T/err") == 1"
+		rm "$cd"
+		host 60 "$CART" load "$T/st" run 1
+		ok "    none on the card: loaded"         is "$(grep -c '^load ok load_ms' "$T/out") == 1"
+		host 60 "$CART" run 60 pad 16 run 1 pad 0 run 1 save "$T/st" run 1
+		touch -d '+400 days' "$cd"
+		host 60 "$CART" load "$T/st" run 1
+		ok "    the same, whatever its time"      is "$(grep -c '^load ok load_ms' "$T/out") == 1"
+		# PICO-8 writes the last change when it ends, after the state
+		echo 1 >"$cd"; echo old >"$cd.kept"
+		host late "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" unload
+		now=$(cat "$cd")
+		host late "$CART" load "$T/st" run 1
+		ok "    written late: loaded, not kept"   is "$now > 50 && $(grep -c '^load ok load_ms' "$T/out") == 1 && $(grep -c old "$cd.kept") == 1"
+	fi
+	rm -f "$cd" "$cd.kept"
+	# the core gives up while PICO-8 is stopped, and PICO-8 must not load it later
+	host 60 "$CART" run 60 save "$T/st" run 60 sh 'kill -STOP $CHILD' load "$T/st" sh 'kill -CONT $CHILD' run 60
+	ok "  a request given up is not done later"   is "$(grep -c 'is busy' "$T/err") == 1 && $(num 3 15) >= $(num 2 15) + 58"
+	host bye "$CART" run 120
+	ok "PICO-8 ends by itself: nothing left"      is "$(grep -c 'PICO-8 has ended' "$T/err") == 1 && $(cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' ' | grep -c 'sleep 98765 *$') == 0"
 	# no memory for what the state has more
 	host 60 "$CART" run 60 save "$T/st" pad 32 run 1 pad 0 run 1 save "$T/big" load "$T/st" run 1 \
 		sh 'prlimit --pid $CHILD --as=$(($(awk "/VmSize/ { print \$2 }" /proc/$CHILD/status) * 1024 + 1000000))' load "$T/big" run 60

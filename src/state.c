@@ -40,6 +40,7 @@ struct state {
 	struct region r[REGIONS];
 	struct span from[SPANS];
 	uint64_t from_sum;           /* of the pages that are not stored for being in pico8.dat */
+	struct cdata cdata;
 	uint8_t stored[PAGES / 8];   /* a bit for each page of the regions, in order; the others are as in pico8.dat,
 	                              * or zero where no span is */
 	_Alignas(16) uint8_t page[];
@@ -60,6 +61,7 @@ struct work {
 	int dat;                      /* pico8.dat, open */
 	char dat_path[4096];          /* this process's, not the state's */
 	int full;
+	uint64_t brk;                 /* before grow() */
 	_Alignas(16) uint8_t page[PAGE];
 	char text[128 << 10];
 	_Alignas(16) char stack[64 << 10];
@@ -347,19 +349,22 @@ static void drop(const struct region *r, uint64_t start, uint64_t end)
 	if (r->kind != STACK) munmap((void *)(uintptr_t)start, end - start);
 }
 
+static void ungrow(void)
+{
+	minus(st->r, st->n, w->r, w->n, drop);
+	syscall(SYS_brk, (void *)(uintptr_t)w->brk);
+}
+
 /* Gets the memory that the state has and this process has not, or changes nothing. */
 static uint32_t grow(void)
 {
-	uint64_t now = (uint64_t)syscall(SYS_brk, 0);
+	uint64_t now = w->brk = (uint64_t)syscall(SYS_brk, 0);
 
 	/* The kernel keeps the heap's end itself; the rest are mappings like any other. */
 	w->full = st->brk > now && ((uint64_t)syscall(SYS_brk, (void *)(uintptr_t)st->brk) != st->brk || !look());
-	if (!w->full) {
-		minus(st->r, st->n, w->r, w->n, add);
-		if (!w->full) return P8N_OK;
-		minus(st->r, st->n, w->r, w->n, drop);
-	}
-	syscall(SYS_brk, (void *)(uintptr_t)now);
+	if (!w->full) minus(st->r, st->n, w->r, w->n, add);
+	if (!w->full) return P8N_OK;
+	ungrow();
 	return P8N_FULL;
 }
 
@@ -411,9 +416,11 @@ static void work(void)
 		else if (w->ask == P8N_SIZE) {
 			w->answer = P8N_OK;
 			st->size = (uint32_t)sizeof *st + used_pages() * PAGE;
-		} else if ((w->answer = fits()) == P8N_OK && (w->answer = grow()) == P8N_OK) {
-			load();
-			back = (ucontext_t *)st->cpu;
+		} else if (w->ask == P8N_LOAD && (w->answer = fits()) == P8N_OK && (w->answer = grow()) == P8N_OK) {
+			if ((w->answer = cdata_before_load(&st->cdata)) == P8N_OK) {
+				load();
+				back = (ucontext_t *)st->cpu;
+			} else ungrow();
 		}
 		if (w->dat >= 0) close(w->dat);
 	}
@@ -442,10 +449,13 @@ void state_init(struct p8n_shm *m)
 }
 
 /* After a load this returns where the state was saved, with that time's memory: only what is shared is new. */
-int state_do(struct p8n_shm *m, uint32_t ask, uint32_t *since)
+int state_do(struct p8n_shm *m, uint32_t ask, const struct cdata *now, uint32_t *since)
 {
 	w->ask = ask;
-	if (w->ask == P8N_SAVE) st->tick = m->tick;
+	if (w->ask == P8N_SAVE) {
+		st->tick = m->tick;
+		st->cdata = *now;
+	}
 	getcontext(&w->there);
 	w->there.uc_stack.ss_sp = w->stack;
 	w->there.uc_stack.ss_size = sizeof w->stack;

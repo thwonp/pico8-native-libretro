@@ -43,6 +43,7 @@ static struct {
 	uint32_t frame;            /* last one given to the frontend */
 	bool splore;               /* no states there */
 	int told;                  /* the frontend knows PICO-8 has ended */
+	bool ran;                  /* a retro_run since the cart was loaded */
 	char bin[PATH_MAX], shim[PATH_MAX], home[PATH_MAX], root[PATH_MAX], desktop[PATH_MAX], cart[PATH_MAX];
 	char start[PATH_MAX];      /* P8N_START, cut into words */
 	char *argv[64];
@@ -73,10 +74,14 @@ static int64_t now_us(void)
 
 static int child_ended(void)
 {
-	int st;
+	siginfo_t i = { 0 };
 
 	if (!c.pid) return 1;
-	if (waitpid(c.pid, &st, WNOHANG) == 0) return 0;
+	if (waitid(P_PID, (id_t)c.pid, &i, WEXITED | WNOHANG | WNOWAIT) == 0) {
+		if (!i.si_pid) return 0;
+		kill(-c.pid, SIGKILL);   /* a download it has left behind; before the reaping, while the number is still its own */
+		waitpid(c.pid, NULL, 0);
+	}
 	c.pid = 0;
 	return 1;
 }
@@ -380,7 +385,7 @@ static uint32_t state_size(const void *state)
 	uint32_t v[2];
 
 	memcpy(v, state, sizeof v);
-	return v[1];
+	return v[1] <= P8N_STATE_MAX ? v[1] : 0;
 }
 
 /* Has the shim do it; PICO-8 stands still between two ticks meanwhile. */
@@ -390,6 +395,8 @@ static uint32_t ask(uint32_t what)
 	uint32_t a, mine;
 
 	if (!c.m || c.splore || child_ended()) return P8N_NONE;
+	c.m->resume = !c.ran;
+	c.m->now = (uint32_t)time(NULL);
 	p8n_set(&c.m->ask, what);
 	while ((a = p8n_get(&c.m->ask))) {
 		if (now_us() > end) {
@@ -407,19 +414,19 @@ static bool done(const char *what, uint32_t answer)
 {
 	static const char *const why[] = { "no PICO-8 running, or Splore", "", "PICO-8 is busy", "it does not fit", "the state is damaged",
 		"the state is from another PICO-8, shim, firmware or device", "PICO-8 has other files open than in the state",
-		"pico8.dat is another one" };
+		"pico8.dat is another one", "the cartdata on the card is newer", "the newer cartdata could not be kept" };
 
 	/* Give the memory back; it would do for the next one, but there may never be one. */
 	if (c.m) madvise(state_mem(), P8N_STATE_MAX, MADV_REMOVE);
 	if (answer == P8N_OK) return true;
-	say(RETRO_LOG_WARN, "could not %s the state: %s", what, why[answer]);
+	say(RETRO_LOG_WARN, "could not %s the state: %s", what, answer < sizeof why / sizeof *why ? why[answer] : "?");
 	return false;
 }
 
 /* What it is now and 1 to 2 MB more, in whole MB: it seldom changes, and PICO-8 may still do a little before the save. */
 RETRO_API size_t retro_serialize_size(void)
 {
-	if (ask(P8N_SIZE) != P8N_OK) return 0;
+	if (ask(P8N_SIZE) != P8N_OK || !state_size(state_mem())) return 0;
 	return (state_size(state_mem()) + 0x1fffffu) & ~(size_t)0xfffff;
 }
 
@@ -429,7 +436,7 @@ RETRO_API bool retro_serialize(void *d, size_t n)
 
 	if (a == P8N_OK) {
 		size = state_size(state_mem());
-		if (size <= n) {
+		if (size && size <= n) {
 			memcpy(d, state_mem(), size);
 			memset((char *)d + size, 0, n - size);
 		} else a = P8N_FULL;
@@ -482,6 +489,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game)
 	if (!env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt)) return false;
 	env_cb(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS, &quirks);
 	stop();
+	c.ran = false;
 	return set_up(game ? game->path : NULL) && start();
 }
 
@@ -526,6 +534,7 @@ RETRO_API void retro_run(void)
 {
 	uint32_t f;
 
+	c.ran = true;
 	if (child_ended()) {
 		poll_cb();
 		video_cb(NULL, 128, 128, 0);

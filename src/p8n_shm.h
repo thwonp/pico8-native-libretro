@@ -10,7 +10,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#define P8N_MAGIC 0x344e3850u   /* "P8N4"; change it with any layout change */
+#define P8N_MAGIC 0x354e3850u   /* "P8N5"; change it with any layout change */
 #define P8N_KEY   0x80000000u   /* in text[]: an SDL scancode, not a character */
 #define P8N_RATE  22050
 #define P8N_CHUNK 368           /* samples per call of PICO-8's audio callback: one tick, rounded up */
@@ -26,7 +26,8 @@
 #define P8N_STATE_MAX (P8N_MAP - P8N_STATE)
 
 enum { P8N_SAVE = 1, P8N_LOAD, P8N_SIZE, P8N_TAKEN };                     /* ask */
-enum { P8N_NONE, P8N_OK, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES, P8N_DAT };   /* answer */
+enum { P8N_NONE, P8N_OK, P8N_BUSY, P8N_FULL, P8N_DAMAGED, P8N_OTHER, P8N_FILES, P8N_DAT,
+       P8N_NEWER, P8N_KEEP };   /* answer */
 enum { P8N_LOADED = 1, P8N_PICTURE, P8N_NO_VIDEO };
 
 struct p8n_shm {
@@ -50,13 +51,15 @@ struct p8n_shm {
 	uint32_t ask;               /* the core: a state, please; the shim: P8N_TAKEN, then 0 with the answer */
 	uint32_t answer;
 	uint32_t kept;              /* a load has put this cartdata file aside already (hash of its path) */
+	uint32_t resume;            /* the core, with a request: no retro_run yet, so a load is a resume */
+	uint32_t now;               /* the core, with a request: the time of day, s */
 	uint32_t spare;
 	uint32_t px[2][128 * 128];  /* XRGB8888 */
 	int16_t  pcm[P8N_PCM];      /* mono; index & (P8N_PCM - 1) */
 };
 _Static_assert(offsetof(struct p8n_shm, up) == 300, "layout");
-_Static_assert(offsetof(struct p8n_shm, px) == 336, "layout");
-_Static_assert(sizeof(struct p8n_shm) == 147792, "layout");
+_Static_assert(offsetof(struct p8n_shm, px) == 344, "layout");
+_Static_assert(sizeof(struct p8n_shm) == 147800, "layout");
 
 #define p8n_get(p)    __atomic_load_n(p, __ATOMIC_ACQUIRE)
 #define p8n_set(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)

@@ -45,8 +45,9 @@ refused and the running game goes on. 10 to 20 MB, or 1 to 2 MB compressed: the 
 
 - The size changes with the cart's memory (`RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE`).
 - Rewind would take a whole state every few frames: too slow, leave it off for this core.
-- A state brings its cartdata along. If the card has other cartdata by then, that is kept as `cdata/NAME.p8d.txt.kept`,
-  once per cart until the frontend closes it: loading an old state in the next session can replace that file.
+- A state brings its cartdata along. If the card has newer cartdata, a load before the first `retro_run` (a resume) is
+  refused, and the cart starts from the newer one. A later load, the player's own choice, is done, and the card's file is
+  kept as `cdata/NAME.p8d.txt.kept`, once per cart until the frontend closes it.
 - A state can only be loaded after a restart if the system lets the core switch off address randomization
   (`personality`); Linux and Android do, some containers do not.
 
