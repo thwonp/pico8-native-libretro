@@ -415,11 +415,11 @@ static bool done(const char *what, uint32_t answer)
 	return false;
 }
 
-/* The most it can be, in whole MB so that it seldom changes. */
+/* What it is now and 1 to 2 MB more, in whole MB: it seldom changes, and PICO-8 may still do a little before the save. */
 RETRO_API size_t retro_serialize_size(void)
 {
 	if (ask(P8N_SIZE) != P8N_OK) return 0;
-	return (state_size(state_mem()) + 0xfffffu) & ~(size_t)0xfffff;
+	return (state_size(state_mem()) + 0x1fffffu) & ~(size_t)0xfffff;
 }
 
 RETRO_API bool retro_serialize(void *d, size_t n)

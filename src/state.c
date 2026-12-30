@@ -8,6 +8,7 @@
  * before the running game is touched. Heap and mappings are brought to the state's shape. */
 #include <fcntl.h>
 #include <link.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
@@ -26,6 +27,7 @@ struct region { uint64_t start, end, kind; };
 
 struct state {
 	uint32_t magic, size;     /* size: of all of it, set last */
+	uint64_t sum;             /* of everything from brk on */
 	uint64_t ident, files;    /* what has to be the same */
 	uint64_t brk;
 	uint32_t tick, n;
@@ -193,6 +195,21 @@ static uint32_t all_pages(const struct region *r, uint32_t n)
 	return k > PAGES ? PAGES + 1 : (uint32_t)k;
 }
 
+static uint64_t sum(void)
+{
+	return hash(0, &st->brk, st->size - offsetof(struct state, brk));
+}
+
+/* Pages that hold something: freed memory can stay mapped, and would make the size far too large. */
+static uint32_t used_pages(void)
+{
+	uint32_t k = 0;
+
+	for (uint32_t i = 0; i < w->n; i++)
+		for (uint64_t p = w->r[i].start; p < w->r[i].end; p += PAGE) k += !zero((void *)(uintptr_t)p);
+	return k;
+}
+
 static uint32_t save(void)
 {
 	uint32_t i = 0;
@@ -216,6 +233,7 @@ static uint32_t save(void)
 			st->stored[i / 8] |= (uint8_t)(1u << i % 8);
 		}
 	st->size = (uint32_t)(out - (uint8_t *)st);
+	st->sum = sum();
 	return P8N_OK;
 }
 
@@ -227,6 +245,7 @@ static uint32_t fits(void)
 	if ((all = all_pages(st->r, st->n)) > PAGES) return P8N_DAMAGED;
 	for (uint32_t i = 0; i < all; i++) pages += st->stored[i / 8] >> i % 8 & 1;
 	if (st->size != sizeof *st + (uint64_t)pages * PAGE || st->size > P8N_STATE_MAX) return P8N_DAMAGED;
+	if (st->sum != sum()) return P8N_DAMAGED;
 	if (st->ident != w->ident) return P8N_OTHER;
 	return st->files == w->files ? P8N_OK : P8N_FILES;
 }
@@ -318,7 +337,7 @@ static void work(void)
 		if (w->ask == P8N_SAVE) w->answer = save();
 		else if (w->ask == P8N_SIZE) {
 			w->answer = P8N_OK;
-			st->size = (uint32_t)sizeof *st + all_pages(w->r, w->n) * PAGE;
+			st->size = (uint32_t)sizeof *st + used_pages() * PAGE;
 		} else if ((w->answer = fits()) == P8N_OK) {
 			load();
 			back = (ucontext_t *)st->cpu;

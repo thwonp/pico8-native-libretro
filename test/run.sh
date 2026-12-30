@@ -115,11 +115,17 @@ suite() {
 		ok "  new process refused (random addresses here)"  is "$(num 2 15) == $(num 1 15) + 1 && $(grep -c 'from another' "$T/err") == 1"
 	fi
 	# one byte of what has to be the same; and a piece missing
-	{ head -c 9 "$T/st"; printf '\252'; tail -c +11 "$T/st"; } >"$T/other"
+	{ head -c 17 "$T/st"; printf '\252'; tail -c +19 "$T/st"; } >"$T/other"
+	# damaged: the end is zeros, as after a power cut; one byte differs
+	n=$(wc -c <"$T/st")
+	{ head -c 700000 "$T/st"; head -c $((n - 700000)) /dev/zero; } >"$T/cut"
+	{ head -c 300000 "$T/st"; printf '\252\125'; tail -c +300003 "$T/st"; } >"$T/byte"
 	head -c 100000 "$T/st" >"$T/short"
 	host 60 "$CART" run 60 load "$T/other" run 1 load "$T/short" run 1 load "$CART" run 1
 	ok "  another's state is refused"             is "$(grep -c '^load failed' "$T/out") == 3 && $(grep -c 'from another' "$T/err") == 1"
 	ok "    and the game goes on"                 is "$(num 4 15) == $(num 1 15) + 3"
+	host 60 "$CART" run 60 load "$T/cut" run 1 load "$T/byte" run 1
+	ok "  a damaged one too"                      is "$(grep -c 'is damaged' "$T/err") == 2 && $(num 3 15) == $(num 1 15) + 2"
 	host 60 "$CART" run 60 pad 16 run 1 pad 0 save "$T/st" run 60 pad 16 run 1 sh "cp '$HOME8/cdata/a.p8d.txt' '$T/new'" load "$T/st" \
 		pad 0 run 1 pad 16 run 1 pad 0 load "$T/st" run 1
 	ok "  newer cartdata is kept, once"           cmp -s "$T/new" "$HOME8/cdata/a.p8d.txt.kept"

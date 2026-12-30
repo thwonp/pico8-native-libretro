@@ -10,7 +10,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#define P8N_MAGIC 0x324e3850u   /* "P8N2"; change it with any layout change */
+#define P8N_MAGIC 0x334e3850u   /* "P8N3"; change it with any layout change */
 #define P8N_KEY   0x80000000u   /* in text[]: an SDL scancode, not a character */
 #define P8N_RATE  22050
 #define P8N_CHUNK 368           /* samples per call of PICO-8's audio callback: one tick, rounded up */
