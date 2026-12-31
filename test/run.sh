@@ -139,6 +139,15 @@ suite() {
 		P8N_START="$T/start" host 60 "$CART" run 60 save "$T/aux" run 1
 		LONG=$(head -c 20000 /dev/zero | tr '\0' x) P8N_START="$T/start" host 60 "$CART" run 7 load "$T/aux" run 1 run 60
 		ok "  without getauxval"              is "$(grep -c '^load ok load_ms' "$T/out") == 1 && $(num 3 4) == 60"
+		# a load that PICO-8 does not survive: dies in the shim's last question before it
+		printf '#!/bin/sh\nLD_PRELOAD="%s" exec "$@"\n' "$T/dies.so:$REAL_SHIM" >"$T/start"
+		echo '#include <unistd.h>
+		unsigned cdata_before_load(const void *c) { (void)c; _exit(9); }' | $3 -shared -fPIC -o "$T/dies.so" -x c -
+		P8N_START="$T/start" host 60 "$CART" run 100 save "$T/aux" unload
+		P8N_START="$T/start" host 60 "$CART" load "$T/aux" load "$T/aux" run 60 save "$T/aux2" run 60
+		ok "  resume kills PICO-8: refused, starts afresh"  is "$(grep -c '^load failed' "$T/out") == 2 && $(grep -c 'starting it again' "$T/err") == 2 && $(num 1 15) < 64 && $(num 2 4) == 60 && $(grep -c '^save ok' "$T/out") == 1"
+		P8N_START="$T/start" host 60 "$CART" run 10 load "$T/aux" run 5
+		ok "    in play: PICO-8 has ended"    is "$(grep -c '^load failed' "$T/out") == 1 && $(grep -c 'starting it again' "$T/err") == 0 && $(grep -c 'PICO-8 has ended' "$T/err") == 1"
 	else
 		host 60 "$CART" run 7 load "$T/big" run 1
 		ok "  new process refused (random addresses here)"  is "$(num 2 15) == $(num 1 15) + 1 && $(grep -c 'from another' "$T/err") == 1"

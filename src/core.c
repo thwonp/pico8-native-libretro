@@ -460,6 +460,11 @@ RETRO_API bool retro_unserialize(const void *d, size_t n)
 		a = ask(P8N_LOAD);
 	}
 	if (a == P8N_OK) c.m->pcm_r = p8n_get(&c.m->pcm_w);
+	if (a == P8N_NONE && !c.splore && !c.ran) {   /* a resume that PICO-8 did not survive: refused like any other, and the cart starts afresh */
+		say(RETRO_LOG_WARN, "PICO-8 ended while loading the state: starting it again");
+		stop();
+		start();
+	}
 	return done("load", a);
 }
 
