@@ -75,4 +75,9 @@ The shim runs inside PICO-8, so it is always built for glibc, also on Android; u
 - Picture and sound can stand still for a moment while Splore downloads.
 - A cart's last save can be lost if the frontend is killed instead of closed.
 
+## Credits
+- **[Lexaloffle Games](https://www.lexaloffle.com/pico-8.php)** for PICO-8.
+- **[UnmatchedBracket](https://github.com/UnmatchedBracket)** and **[Macs75](https://github.com/Macs75)**, whose
+  [pico8-android](https://github.com/Macs75/pico8-android) ran PICO-8 on Android first. This core uses none of its code.
+
 MIT, see [LICENSE](LICENSE).
