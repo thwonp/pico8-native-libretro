@@ -132,6 +132,13 @@ suite() {
 		ok "  before the first run"           is "$(num 1 15) == 62 || $(num 1 15) == 61"
 		LONG=$(head -c 20000 /dev/zero | tr '\0' x) host 60 "$CART" run 7 load "$T/big" run 1 run 60
 		ok "  with a larger environment"      is "$(num 2 22) == 300 && $(num 3 4) == 60"
+		# glibc's getauxval() knows nothing there if PICO-8 was started by a loader; the environment moves what the loader's read-only memory points to
+		printf '#!/bin/sh\nLD_PRELOAD="%s" exec "$@"\n' "$REAL_SHIM:$T/noaux.so" >"$T/start"
+		chmod +x "$T/start"
+		echo 'unsigned long getauxval(unsigned long t) { (void)t; return 0; }' | $3 -shared -fPIC -o "$T/noaux.so" -x c -
+		P8N_START="$T/start" host 60 "$CART" run 60 save "$T/aux" run 1
+		LONG=$(head -c 20000 /dev/zero | tr '\0' x) P8N_START="$T/start" host 60 "$CART" run 7 load "$T/aux" run 1 run 60
+		ok "  without getauxval"              is "$(grep -c '^load ok load_ms' "$T/out") == 1 && $(num 3 4) == 60"
 	else
 		host 60 "$CART" run 7 load "$T/big" run 1
 		ok "  new process refused (random addresses here)"  is "$(num 2 15) == $(num 1 15) + 1 && $(grep -c 'from another' "$T/err") == 1"
@@ -284,7 +291,7 @@ fails() {   # NAME, words the log must have
 }
 
 REAL_SHIM="$B/pico8_native_shim64.so"
-suite "64-bit PICO-8" fake64
+suite "64-bit PICO-8" fake64 "${CC:-cc}"
 
 echo "failures"
 host 60 "$T/nowhere/b.p8";               fails "missing cart" "cannot read the cart"
@@ -299,7 +306,7 @@ host 60 "$CART";                         fails "missing program" "PICO-8 not fou
 
 if $MAKE -s shim32 "$B/fake32" CC32="$CC32" B="$B" >"$T/make32" 2>&1; then
 	REAL_SHIM="$B/pico8_native_shim32.so"
-	suite "32-bit PICO-8" fake32
+	suite "32-bit PICO-8" fake32 "${CC32:-cc -m32}"
 else
 	echo "32-bit PICO-8: SKIPPED, no 32-bit libc or SDL2 here (test/Dockerfile has them)"
 fi

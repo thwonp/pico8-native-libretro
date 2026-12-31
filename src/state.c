@@ -447,7 +447,8 @@ void state_init(struct p8n_shm *m)
 	st = (struct state *)((char *)m + P8N_STATE);
 	strcpy(w->dat_path, dat);
 	threads = count_threads();
-	sys_page = getauxval(AT_PAGESZ);
+	/* Not getauxval(AT_PAGESZ): 0 where glibc before 2.36 is started as a program and the kernel is an old one (glibc bug 23293). */
+	sys_page = (size_t)getpagesize();
 	rseq_size = getauxval(27 /* AT_RSEQ_FEATURE_SIZE */);
 	if (rseq_size < 32) rseq_size = 32;
 }
