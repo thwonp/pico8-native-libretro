@@ -115,6 +115,11 @@ suite() {
 	host 60 "$CART" run 30 reset run 30
 	ok "reset starts it again"                    is "$(num 2 15) < 60 && $(num 2 4) >= 28"
 
+	host 60 "$CART" run 10 has unload has
+	ok "has states: as the size says"             [ "$(grep '^has' "$T/out" | tr -dc 01)" = 1100 ]
+	host 60 "" run 10 has
+	ok "  none in Splore"                         [ "$(grep '^has' "$T/out" | tr -dc 01)" = 00 ]
+
 	# States. frames: run 1 after a load is the picture after the one that was saved
 	mem='grep VmData /proc/$CHILD/status; grep -c . /proc/$CHILD/maps'
 	host 60 "$CART" run 60 save "$T/st" run 100 load "$T/st" run 1 run 600 sh "$mem" rounds 200 sh "$mem" run 600

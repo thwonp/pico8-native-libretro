@@ -105,6 +105,7 @@ int main(int argc, char **argv)
 	F(retro_set_input_poll); F(retro_set_input_state); F(retro_load_game); F(retro_run); F(retro_reset);
 	F(retro_unload_game); F(retro_deinit); F(retro_serialize_size); F(retro_serialize); F(retro_unserialize);
 	unsigned (*box)(void) = (unsigned (*)(void))dlsym(so, "retro_text_box");
+	unsigned (*has)(void) = (unsigned (*)(void))dlsym(so, "retro_has_states");
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (getenv("LEAK")) dup(open(getenv("LEAK"), O_RDONLY));   /* fds the child must not get */
 	retro_set_environment_(environment);
@@ -145,6 +146,7 @@ int main(int argc, char **argv)
 			for (; *a; a++) key(true, *a == '\n' ? RETROK_RETURN : (unsigned)*a, (uint32_t)*a, 0);
 			i++;
 		} else if (!strcmp(cmd, "box")) printf("box %u\n", box());
+		else if (!strcmp(cmd, "has")) printf("has %u %d\n", has(), retro_serialize_size_() != 0);
 		else if (!strcmp(cmd, "sleep")) { usleep((useconds_t)atoi(a) * 1000); i++; }
 		else if (!strcmp(cmd, "shot")) {
 			FILE *f = fopen(a, "wb");

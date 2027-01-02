@@ -423,6 +423,13 @@ static uint32_t ask(uint32_t what)
 	return c.m->answer;
 }
 
+/* Of the state's memory, from..to goes back to the system. */
+static void give_back(size_t from, size_t to)
+{
+	if (madvise(state_mem() + from, to - from, MADV_REMOVE))   /* a small kernel may have no madvise */
+		fallocate(c.shm, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(P8N_STATE + from), (off_t)(to - from));
+}
+
 static bool done(const char *what, uint32_t answer)
 {
 	static const char *const why[] = { "no PICO-8 running, or Splore", "", "PICO-8 is busy", "it does not fit", "the state is damaged",
@@ -430,8 +437,7 @@ static bool done(const char *what, uint32_t answer)
 		"pico8.dat is another one", "the cartdata on the card is newer", "the newer cartdata could not be kept" };
 
 	/* Give the memory back; it would do for the next one, but there may never be one. */
-	if (c.m && madvise(state_mem(), P8N_STATE_MAX, MADV_REMOVE))   /* a small kernel may have no madvise */
-		fallocate(c.shm, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, P8N_STATE, P8N_STATE_MAX);
+	if (c.m) give_back(0, P8N_STATE_MAX);
 	if (answer == P8N_OK) return true;
 	say(RETRO_LOG_WARN, "could not %s the state: %s", what, answer < sizeof why / sizeof *why ? why[answer] : "?");
 	return false;
@@ -446,12 +452,17 @@ RETRO_API size_t retro_serialize_size(void)
 
 RETRO_API bool retro_serialize(void *d, size_t n)
 {
-	uint32_t a = ask(P8N_SAVE), size;
+	uint32_t a = ask(P8N_SAVE), size, part;
 
 	if (a == P8N_OK) {
 		size = state_size(state_mem());
 		if (size && size <= n) {
-			memcpy(d, state_mem(), size);
+			/* Given back as it is copied: twice 16 MB is a lot where there are 100. */
+			for (uint32_t i = 0; i < size; i += part) {
+				part = size - i < 1u << 20 ? size - i : 1u << 20;
+				memcpy((char *)d + i, state_mem() + i, part);
+				if (part == 1u << 20) give_back(i, i + part);
+			}
 			memset((char *)d + size, 0, n - size);
 		} else a = P8N_FULL;
 	}
@@ -597,6 +608,10 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *i)
  * 0 unknown (this PICO-8 does not say), 1 closed, 2 open. As of the last retro_run. */
 RETRO_API unsigned retro_text_box(void);
 RETRO_API unsigned retro_text_box(void) { return c.m ? p8n_get(&c.m->text_box) : P8N_BOX_UNKNOWN; }
+
+/* Not libretro's: whether there are states now, without the 40 to 60 ms that retro_serialize_size() takes on a slow device. */
+RETRO_API unsigned retro_has_states(void);
+RETRO_API unsigned retro_has_states(void) { return c.m && !c.splore && !child_ended(); }
 
 RETRO_API unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }

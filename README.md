@@ -16,8 +16,9 @@ its core folder. Load a `.p8` or `.p8.png` cart, or start the core without conte
 
 D-pad, B = O, A = X, Start = pause. A finger or the mouse is PICO-8's mouse. A keyboard types.
 
-For a frontend with an on-screen keyboard the core exports one function that is not libretro's:
-`unsigned retro_text_box(void)`, whether Splore's search box is open. 0 unknown (this build of PICO-8 does not say),
+Two functions are not libretro's. `unsigned retro_has_states(void)`, 1 if a state can be saved now:
+`retro_serialize_size()` has to look through all of PICO-8's memory for that, 40 to 60 ms on a slow device. And for a
+frontend with an on-screen keyboard `unsigned retro_text_box(void)`, whether Splore's search box is open. 0 unknown (this build of PICO-8 does not say),
 1 closed, 2 open. Text, Return and Escape go through the core's keyboard callback. Send Escape only while the box is
 open: elsewhere in Splore it opens the exit menu. The box holds 22 characters and always opens empty.
 
