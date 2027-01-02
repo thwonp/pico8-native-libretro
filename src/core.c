@@ -23,7 +23,9 @@
 
 #define START_MS 10000   /* to the first picture */
 #define STOP_MS  1500    /* from SDL_QUIT to the exit; PICO-8 saves in between */
+#ifndef RUN_US           /* make check has a build with another */
 #define RUN_US   10000   /* longest wait inside one retro_run */
+#endif
 #define STATE_MS 500     /* for PICO-8 to come to a tick's end when a state is wanted */
 
 #define KEY_RETURN    40   /* SDL scancodes */

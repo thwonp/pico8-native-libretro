@@ -28,6 +28,9 @@ $(B)/pico8_native_shim64.so: $(SHIM) src/state.h $(H) | $(B)
 $(B)/pico8_native_shim32.so: $(SHIM) src/state.h $(H) | $(B)
 	$(CC32) $(ALL) $(SHIM_FLAGS) $(SDL_CFLAGS) -o $@ $(SHIM) $(SO) -Wl,-z,now -ldl
 
+# For the checks that count pictures: it waits for PICO-8 however busy this machine is, so a missing one is a fault.
+$(B)/patient_libretro.so: src/core.c src/libretro.h $(H) | $(B)
+	$(CC) $(ALL) -DRUN_US=2000000 -fvisibility=hidden -o $@ $< $(SO) -ldl
 $(B)/host: test/host.c src/libretro.h | $(B)
 	$(CC) $(ALL) -o $@ $< $(LDFLAGS) -ldl
 $(B)/fake64: test/fake_child.c | $(B)
@@ -37,7 +40,7 @@ $(B)/fake32: test/fake_child.c | $(B)
 $(B):
 	mkdir -p $@
 
-check: all $(B)/host $(B)/fake64
+check: all $(B)/patient_libretro.so $(B)/host $(B)/fake64
 	B=$(B) CC="$(CC)" CC32="$(CC32)" MAKE="$(MAKE)" sh test/run.sh
 clean:
 	rm -rf $(B)
