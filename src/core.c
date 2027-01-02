@@ -40,6 +40,7 @@ static retro_input_state_t input_cb;
 
 static struct {
 	struct p8n_shm *m;         /* NULL: nothing runs; mapped for P8N_MAP bytes */
+	int shm;                   /* its memfd, as long as m is there */
 	pid_t pid;
 	uint32_t frame;            /* last one given to the frontend */
 	bool splore;               /* no states there */
@@ -117,6 +118,7 @@ static void stop(void)
 		nanosleep(&(struct timespec){ 0, 2000000 }, NULL);
 	}
 	munmap(c.m, P8N_MAP);
+	close(c.shm);
 	c.m = NULL;
 }
 
@@ -201,7 +203,11 @@ static bool start(void)
 		return false;
 	}
 	c.m = mmap(NULL, P8N_MAP, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	if (c.m == MAP_FAILED) c.m = NULL;
+	if (c.m == MAP_FAILED) {
+		c.m = NULL;
+		close(fd);
+	}
+	c.shm = fd;
 
 	snprintf(fdv, sizeof fdv, "P8N_FD=%d", P8N_CHILD_FD);
 	snprintf(exe, sizeof exe, "P8N_EXE=%s", (v = getenv("P8N_EXE")) && *v ? v : c.bin);
@@ -238,7 +244,6 @@ static bool start(void)
 		if (c.pid == 0) run_child(self, fd, p[1], envp);
 	}
 	free(envp);
-	close(fd);
 	close(p[1]);
 	if (!c.m || c.pid <= 0) {
 		say(RETRO_LOG_ERROR, "could not start a process: %s", strerror(errno));
@@ -423,7 +428,8 @@ static bool done(const char *what, uint32_t answer)
 		"pico8.dat is another one", "the cartdata on the card is newer", "the newer cartdata could not be kept" };
 
 	/* Give the memory back; it would do for the next one, but there may never be one. */
-	if (c.m) madvise(state_mem(), P8N_STATE_MAX, MADV_REMOVE);
+	if (c.m && madvise(state_mem(), P8N_STATE_MAX, MADV_REMOVE))   /* a small kernel may have no madvise */
+		fallocate(c.shm, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, P8N_STATE, P8N_STATE_MAX);
 	if (answer == P8N_OK) return true;
 	say(RETRO_LOG_WARN, "could not %s the state: %s", what, answer < sizeof why / sizeof *why ? why[answer] : "?");
 	return false;
